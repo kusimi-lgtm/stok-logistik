@@ -159,17 +159,42 @@ if (darkMQ.addEventListener) darkMQ.addEventListener('change', () => render());
 /* Server (Apps Script) and demo server                               */
 /* ------------------------------------------------------------------ */
 
+const SERVER_VERSION = 6;
+let lastError = '';
+
 async function api(action, payload = {}) {
   const body = Object.assign({ action }, payload);
   if (S.session && !body.auth) body.auth = { id: S.session.id, hash: S.session.hash };
   if (DEMO) return demoApi(JSON.parse(JSON.stringify(body)));
-  const res = await fetch(CFG.sheetsUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.json();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 45000);
+  let res;
+  try {
+    res = await fetch(CFG.sheetsUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    lastError = e.name === 'AbortError' ? 'The server took longer than 45 seconds to answer.' : 'Could not reach the server (' + e.message + ').';
+    throw new Error(lastError);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) {
+    lastError = 'Server answered HTTP ' + res.status + '.';
+    throw new Error(lastError);
+  }
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    // Apps Script sends an HTML page when the script itself fails or is not deployed for "Anyone"
+    const m = text.match(/<title>([^<]*)<\/title>/i) || text.match(/>([^<>]{10,160})</);
+    lastError = 'The script did not answer with data' + (m ? ': ' + m[1].trim() : '.') + ' Check the deployment (Execute as: Me, Who has access: Anyone).';
+    throw new Error(lastError);
+  }
 }
 
 function demoDb() {
@@ -311,55 +336,120 @@ function send(action, payload, applyLocal) {
   flush();
 }
 
+const PERMANENT = ['ADMIN_ONLY', 'OTHER_OFFICE', 'MISSING_DATA', 'CANNOT_DEACTIVATE_SELF', 'UNKNOWN_ACTION', 'ALREADY_SET_UP', 'BAD_REQUEST'];
+const ERR_TEXT = {
+  ADMIN_ONLY: 'Only an admin can do that.',
+  OTHER_OFFICE: 'That belongs to another office.',
+  MISSING_DATA: 'Some required fields were empty.',
+  CANNOT_DEACTIVATE_SELF: 'You cannot deactivate your own account.',
+  BUSY: 'The spreadsheet is busy with another save. Retrying…',
+};
+const LABEL = { saveItem: 'item', addChecks: 'stock check', addPurchases: 'purchase', deleteCheck: 'deleted check', deletePurchase: 'deleted purchase', saveUser: 'account', saveSetting: 'setting' };
+let retryTimer = null;
+let loading = false;
+
+function syncProblem(msg) {
+  syncError = msg;
+  renderSyncBar();
+}
+
 async function flush() {
   if (syncing || !S.session) return;
   syncing = true;
+  clearTimeout(retryTimer);
+  let retry = false;
   try {
     while (S.outbox.length) {
       const job = S.outbox[0];
+      renderSyncBar();
       const res = await api(job.action, job.payload);
       if (!res.ok && res.error === 'AUTH') {
         syncing = false;
         return signOut('Session expired. Please sign in again.');
       }
-      if (!res.ok) toast(res.error === 'ADMIN_ONLY' ? 'Only an admin can do that' : res.error === 'OTHER_OFFICE' ? 'That belongs to another office' : 'Could not save: ' + res.error);
+      if (!res.ok && !PERMANENT.includes(res.error)) {
+        // Temporary problem (busy, timeout, script error): keep the change and try again shortly
+        lastError = ERR_TEXT[res.error] || String(res.error);
+        syncProblem('Saving is slow — ' + lastError + ' Your change is kept and will be retried.');
+        retry = true;
+        break;
+      }
+      if (!res.ok) {
+        const msg = `${LABEL[job.action] || 'Change'} not saved: ${ERR_TEXT[res.error] || res.error}`;
+        lastError = msg;
+        alertBox(msg);
+      }
       const t = job.payload && job.payload.target;
       if (res.ok && job.action === 'saveUser' && t && t.hash && t.id === S.session.id) S.session.hash = t.hash;
       S.outbox.shift();
       save();
     }
-    syncError = '';
-    syncing = false;
-    await reload(true);
+    if (!retry) {
+      syncError = '';
+      syncing = false;
+      await reload(true, true);
+    }
   } catch (e) {
-    syncError = 'Offline — changes will be sent when you reconnect.';
+    syncProblem('Offline or unreachable — ' + e.message + ' Changes are kept and will be retried.');
+    retry = true;
   } finally {
     syncing = false;
     renderSyncBar();
+    if (retry) retryTimer = setTimeout(flush, 15000);
   }
 }
 
-async function reload(quiet) {
+async function reload(quiet, force) {
   if (!S.session) return;
   if (S.outbox.length) return flush();
+  if (loading && !force) return;
+  loading = true;
   try {
     const res = await api('load');
     if (!res.ok) {
       if (res.error === 'AUTH') return signOut('Session expired. Please sign in again.');
-      throw new Error(res.error);
+      lastError = String(res.error);
+      throw new Error(lastError);
     }
     S.data = Object.assign(EMPTY(), res.data);
     S.session.name = res.user.name;
     S.session.role = res.user.role || 'admin'; // older backend without roles: everyone had full access
     S.session.offices = res.user.offices || null;
     S.lastSync = new Date().toISOString();
-    syncError = '';
+    syncError = !DEMO && (res.version || 0) < SERVER_VERSION ? 'The spreadsheet script (Code.gs) is an older version. Paste the new Code.gs and deploy a new version.' : '';
     save();
     render();
     if (!quiet) toast('Up to date');
   } catch (e) {
-    syncError = 'Offline — showing the last saved data.';
-    renderSyncBar();
+    syncProblem('Could not load — ' + e.message);
+  } finally {
+    loading = false;
+  }
+}
+
+function alertBox(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  t.classList.add('err');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => {
+    t.hidden = true;
+    t.classList.remove('err');
+  }, 8000);
+}
+
+async function testConnection() {
+  const el = $('#conn-result');
+  if (el) el.textContent = 'Testing…';
+  const t0 = Date.now();
+  try {
+    const res = await api('load');
+    const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    const v = res.version || 'old (no version)';
+    if (el) el.innerHTML = res.ok ? `✓ Connected in ${secs}s · script version ${esc(v)}${(res.version || 0) < SERVER_VERSION ? ' — <b>please update Code.gs</b>' : ''} · role: ${esc(res.user.role || 'unknown')}` : `✕ Server answered: ${esc(res.error)} (${secs}s)`;
+  } catch (e) {
+    if (el) el.textContent = '✕ ' + e.message;
   }
 }
 
@@ -605,7 +695,7 @@ function renderSyncBar() {
   const el = $('#syncbar');
   if (!el) return;
   const msg = syncError || (S.outbox.length ? `Saving ${S.outbox.length} change${S.outbox.length > 1 ? 's' : ''}…` : '');
-  el.innerHTML = msg ? `<div class="syncbar ${syncError ? 'warn' : ''}">${esc(msg)}</div>` : '';
+  el.innerHTML = msg ? `<div class="syncbar ${syncError ? 'warn' : ''}">${esc(msg)}${syncError && S.outbox.length ? ` <button class="link" data-act="retryNow">Retry now</button>` : ''}</div>` : '';
 }
 const pill = (st) => `<span class="pill ${STATUS[st].cls}">${STATUS[st].short}</span>`;
 
@@ -1515,7 +1605,7 @@ function pageSettings() {
         <div class="panel-head"><h2>Sync</h2></div>
         <p class="pad">${DEMO ? 'Demo mode: data is saved in this browser only. Set <code>sheetsUrl</code> in config.js to connect the spreadsheet.' : 'Connected to Google Sheets.'}</p>
         <p class="muted small pad">Last updated: ${S.lastSync ? new Date(S.lastSync).toLocaleString('en-GB') : '–'}${S.outbox.length ? ` · ${S.outbox.length} change(s) waiting` : ''}</p>
-        ${DEMO ? '<div class="pad"><button class="btn small" data-act="resetDemo">Reset demo data</button></div>' : ''}
+        ${DEMO ? '<div class="pad"><button class="btn small" data-act="resetDemo">Reset demo data</button></div>' : `<div class="pad"><button class="btn small" data-act="testConn">Test connection</button><p class="small conn" id="conn-result">${lastError ? 'Last problem: ' + esc(lastError) : ''}</p></div>`}
       </section>
       <button class="btn block danger-outline" data-act="signOut">${icon('out')}Sign out</button>
     </div>
@@ -1792,6 +1882,10 @@ document.addEventListener('click', (e) => {
       return closeModal();
     case 'editTpl':
       return editTemplate();
+    case 'testConn':
+      return testConnection();
+    case 'retryNow':
+      return flush();
     case 'pickOffice':
       return pickOffice();
     case 'manageOffices':

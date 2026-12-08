@@ -64,6 +64,7 @@ const NUMBER_KEYS = ['minStock', 'idealStock', 'price', 'qty', 'total'];
 /* ------------------------------------------------------------------------ */
 
 function tab(key) {
+  if (SHEETS[key]) return SHEETS[key];
   const def = TABS[key];
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName(def.name);
@@ -77,6 +78,7 @@ function tab(key) {
     // A newer version added columns: write their headers
     sh.getRange(1, 1, 1, def.headers.length).setValues([def.headers]).setFontWeight('bold').setBackground('#e8eef9');
   }
+  SHEETS[key] = sh;
   return sh;
 }
 
@@ -85,7 +87,16 @@ function fmtDate(v) {
   return String(v || '');
 }
 
+// Tables read during one request are kept here, so a request reads each tab once
+let MEMO = {};
+let SHEETS = {};
+
 function readTable(key) {
+  if (!MEMO[key]) MEMO[key] = readTableRaw(key);
+  return MEMO[key].map((r) => Object.assign({}, r));
+}
+
+function readTableRaw(key) {
   const def = TABS[key];
   const sh = tab(key);
   const last = sh.getLastRow();
@@ -114,19 +125,24 @@ function toRow(key, obj) {
 
 function appendRows(key, objs) {
   if (!objs.length) return;
+  delete MEMO[key];
   const sh = tab(key);
   const data = objs.map((o) => toRow(key, o));
   sh.getRange(sh.getLastRow() + 1, 1, data.length, data[0].length).setValues(data);
 }
 
 function updateRow(key, row, obj) {
+  delete MEMO[key];
   const data = [toRow(key, obj)];
   tab(key).getRange(row, 1, 1, data[0].length).setValues(data);
 }
 
 function deleteById(key, id) {
   const found = readTable(key).find((r) => r.id === id);
-  if (found) tab(key).deleteRow(found._row);
+  if (found) {
+    tab(key).deleteRow(found._row);
+    delete MEMO[key];
+  }
   return !!found;
 }
 
@@ -258,7 +274,7 @@ function handle(p) {
   const user = authenticate(p.auth);
   if (!user) return { ok: false, error: 'AUTH' };
 
-  if (action === 'login' || action === 'load') return { ok: true, user: user, data: loadAll(user) };
+  if (action === 'login' || action === 'load') return { ok: true, version: 6, user: user, data: loadAll(user) };
   if (ADMIN_ONLY.indexOf(action) >= 0 && user.role !== 'admin') return { ok: false, error: 'ADMIN_ONLY' };
   const offices = getOffices();
   const can = (officeId) => user.offices.indexOf(officeId || offices[0].id) >= 0;
@@ -383,13 +399,31 @@ function reply(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
+const READ_ONLY = ['status', 'login', 'load'];
+
 function doPost(e) {
-  const lock = LockService.getScriptLock();
+  MEMO = {};
+  SHEETS = {};
+  let payload;
   try {
-    lock.waitLock(25000);
-    return reply(handle(JSON.parse(e.postData.contents)));
+    payload = JSON.parse(e.postData.contents);
   } catch (err) {
-    return reply({ ok: false, error: String(err) });
+    return reply({ ok: false, error: 'BAD_REQUEST' });
+  }
+  // Reading needs no lock, so refreshes never queue behind someone saving
+  if (READ_ONLY.indexOf(payload.action) >= 0) {
+    try {
+      return reply(handle(payload));
+    } catch (err) {
+      return reply({ ok: false, error: String(err), retry: true });
+    }
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(28000)) return reply({ ok: false, error: 'BUSY', retry: true });
+  try {
+    return reply(handle(payload));
+  } catch (err) {
+    return reply({ ok: false, error: String(err), retry: true });
   } finally {
     try {
       lock.releaseLock();
@@ -398,5 +432,5 @@ function doPost(e) {
 }
 
 function doGet() {
-  return reply({ ok: true, app: 'Office Stock', version: 5 });
+  return reply({ ok: true, app: 'Office Stock', version: 6 });
 }

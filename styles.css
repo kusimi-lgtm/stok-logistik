@@ -853,3 +853,6 @@ code { font-size: 13px; background: var(--surface-2); padding: 1px 6px; border-r
   .tb-left { flex: 1; }
   .office-chip { max-width: 100%; }
 }
+.toast.err { background: var(--buy); color: #fff; border-radius: 16px; max-width: min(520px, 92vw); text-align: center; }
+.syncbar .link { border: 0; background: none; color: inherit; font-weight: 800; text-decoration: underline; padding: 0 4px; }
+.conn { margin: 8px 0 0; color: var(--ink-2); word-break: break-word; }
