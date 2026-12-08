@@ -1,21 +1,23 @@
-/* Stok Logistik Kantor — aplikasi (v1)
-   Data disimpan di Google Sheets lewat Apps Script (lihat google-apps-script/Code.gs).
-   Perhitungan status, perkiraan habis, dan saran beli dikerjakan di sini. */
+/* Office Stock — app (v2)
+   Data lives in Google Sheets via Apps Script (see google-apps-script/Code.gs).
+   Status, run-out estimates and buy suggestions are calculated here. */
 'use strict';
 
-const CFG = window.STOK_CONFIG || {};
+const CFG = window.STOCK_CONFIG || window.STOK_CONFIG || {};
 const DEMO = !CFG.sheetsUrl;
-const KEY = DEMO ? 'stok-demo' : 'stok';
-const KATEGORI = ['Kebersihan', 'Pantry', 'ATK', 'Dapur & Rumah Tangga', 'Lainnya'];
+const KEY = DEMO ? 'officestock-demo' : 'officestock';
+const DB_KEY = 'officestock-demo-db';
+const REF = (window.STOCK_REFERENCE || []).map(([name, category, unit, monthly]) => ({ name, category, unit, monthly }));
+const CATEGORIES = ['Cleaning', 'Kitchen', 'Health', 'Office', 'Other'];
 const STATUS = {
-  beli: { label: 'Beli', cls: 'st-beli', urut: 0 },
-  menipis: { label: 'Menipis', cls: 'st-menipis', urut: 1 },
-  belum: { label: 'Belum dicek', cls: 'st-belum', urut: 2 },
-  aman: { label: 'Aman', cls: 'st-aman', urut: 3 },
+  buy: { label: 'Buy now', short: 'Buy', cls: 'buy', order: 0 },
+  low: { label: 'Running low', short: 'Low', cls: 'low', order: 1 },
+  unknown: { label: 'Not checked', short: 'Not checked', cls: 'unknown', order: 2 },
+  ok: { label: 'In stock', short: 'OK', cls: 'ok', order: 3 },
 };
 
 /* ------------------------------------------------------------------ */
-/* Utilitas                                                           */
+/* Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -23,21 +25,37 @@ const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
 const esc = (s) =>
   String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-const fmtNum = (n, d = 0) => (n === null || n === undefined || isNaN(n) ? '–' : Number(n).toLocaleString('id-ID', { maximumFractionDigits: d }));
-const fmtRp = (n) => 'Rp' + Math.round(n || 0).toLocaleString('id-ID');
-const BULAN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const has = (v) => v !== null && v !== undefined && v !== '' && !isNaN(Number(v));
+const n1 = (v) => (has(v) ? Number(v).toLocaleString('en-US', { maximumFractionDigits: 1 }) : '–');
+const rp = (v) => 'Rp ' + Math.round(Number(v) || 0).toLocaleString('id-ID');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 function today() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
-function fmtTgl(s, tahun) {
+function fdate(s, year) {
   if (!s) return '–';
   const [y, m, d] = s.split('-').map(Number);
-  return `${d} ${BULAN[m - 1]}${tahun ? ' ' + y : ''}`;
+  return `${d} ${MONTHS[m - 1]}${year ? ' ' + y : ''}`;
 }
-function hariAntara(a, b) {
+function daysBetween(a, b) {
   return (Date.parse(b + 'T00:00:00') - Date.parse(a + 'T00:00:00')) / 86400000;
 }
+function ago(s) {
+  if (!s) return 'never';
+  const d = Math.round(daysBetween(s, today()));
+  if (d <= 0) return 'today';
+  if (d === 1) return 'yesterday';
+  return `${d} days ago`;
+}
+function runsOut(weeks) {
+  if (weeks === null) return '';
+  const days = Math.round(weeks * 7);
+  if (days < 1) return 'runs out today';
+  if (days < 14) return `~${days} day${days === 1 ? '' : 's'} left`;
+  return `~${Math.round(weeks)} weeks left`;
+}
+const unitOf = (item) => esc(item.unit || '');
 async function hashPassword(id, pw) {
   const data = new TextEncoder().encode(String(id).trim().toLowerCase() + ':' + pw);
   const buf = await crypto.subtle.digest('SHA-256', data);
@@ -50,31 +68,69 @@ function toast(msg) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => (t.hidden = true), 2600);
 }
+const ICONS = {
+  home: '<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-6h4v6"/>',
+  check: '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M9 8.5l2 2 4-4"/><path d="M9 14.5h6M9 17.5h4"/>',
+  cart: '<path d="M3 4h2.2l2.3 11a2 2 0 002 1.6h7.6a2 2 0 002-1.5L21 8H6.1"/><circle cx="10" cy="20.2" r="1.3"/><circle cx="17" cy="20.2" r="1.3"/>',
+  box: '<path d="M3 7.5l9-4.5 9 4.5-9 4.5-9-4.5z"/><path d="M3 7.5v9l9 4.5 9-4.5v-9"/><path d="M12 12v9"/>',
+  gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.2 7.5l2.1 1.2M17.7 15.3l2.1 1.2M4.2 16.5l2.1-1.2M17.7 8.7l2.1-1.2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  refresh: '<path d="M20 12a8 8 0 11-2.4-5.7L20 8.5"/><path d="M20 3.5v5h-5"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  out: '<path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3"/><path d="M10 16l-4-4 4-4M6 12h10"/>',
+};
+const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 
 /* ------------------------------------------------------------------ */
-/* Penyimpanan lokal                                                  */
+/* Local state                                                        */
 /* ------------------------------------------------------------------ */
 
+const EMPTY = () => ({ items: [], checks: [], purchases: [], users: [] });
 const S = {
-  session: null, // { id, nama, hash }
-  data: { barang: [], cek: [], beli: [], pengguna: [] },
-  outbox: [], // perubahan yang belum terkirim
+  session: null, // { id, name, hash }
+  data: EMPTY(),
+  outbox: [],
   lastSync: null,
-  draftCek: {}, // { tanggal, isi: { barangId: angka } }
+  draft: null, // { date, values: { itemId: qty } }
+  shop: null, // { startedAt, list: [{ itemId, qty, done }] }
+  theme: 'system',
 };
 function load() {
   try {
     Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}'));
   } catch (e) {}
+  S.data = Object.assign(EMPTY(), S.data || {});
 }
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ session: S.session, data: S.data, outbox: S.outbox, lastSync: S.lastSync, draftCek: S.draftCek }));
+    const { session, data, outbox, lastSync, draft, shop, theme } = S;
+    localStorage.setItem(KEY, JSON.stringify({ session, data, outbox, lastSync, draft, shop, theme }));
   } catch (e) {}
 }
 
 /* ------------------------------------------------------------------ */
-/* Server (Apps Script) dan server demo                               */
+/* Theme                                                              */
+/* ------------------------------------------------------------------ */
+
+const darkMQ = window.matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => S.theme === 'dark' || (S.theme === 'system' && darkMQ.matches);
+function applyTheme() {
+  document.documentElement.dataset.theme = isDark() ? 'dark' : 'light';
+  const m = $('meta[name="theme-color"]');
+  if (m) m.content = isDark() ? '#121a29' : '#f4f7fc';
+}
+if (darkMQ.addEventListener) darkMQ.addEventListener('change', () => render());
+
+/* ------------------------------------------------------------------ */
+/* Server (Apps Script) and demo server                               */
 /* ------------------------------------------------------------------ */
 
 async function api(action, payload = {}) {
@@ -90,117 +146,116 @@ async function api(action, payload = {}) {
   return res.json();
 }
 
-/* Mode demo: meniru Code.gs, data disimpan di browser ini saja. */
 function demoDb() {
-  let db = null;
   try {
-    db = JSON.parse(localStorage.getItem('stok-demo-db'));
+    const db = JSON.parse(localStorage.getItem(DB_KEY));
+    if (db && db.items) return db;
   } catch (e) {}
-  if (!db) db = demoSeed();
-  return db;
+  return demoSeed();
 }
 function demoSeed() {
-  const items = [
-    ['Sabun cuci piring', 'Kebersihan', 'botol', 2, 6, 15000, 'Lemari dapur', 'Minimarket', 4, 2],
-    ['Sabun cuci tangan', 'Kebersihan', 'botol refill', 1, 4, 18000, 'Lemari dapur', 'Minimarket', 2, 1],
-    ['Cairan pel lantai', 'Kebersihan', 'botol', 1, 3, 20000, 'Gudang kecil', 'Minimarket', 2, 2],
-    ['Tisu toilet', 'Kebersihan', 'gulung', 4, 12, 5000, 'Gudang kecil', 'Minimarket', 10, 3],
-    ['Tisu wajah', 'Kebersihan', 'pak', 3, 10, 12000, 'Gudang kecil', 'Minimarket', 6, 4],
-    ['Kantong sampah', 'Kebersihan', 'pak', 1, 4, 10000, 'Gudang kecil', 'Minimarket', 3, 2],
-    ['Galon air minum', 'Pantry', 'galon', 2, 5, 20000, 'Dapur', 'Depot air', 3, 3],
-    ['Kopi sachet', 'Pantry', 'renceng', 1, 4, 15000, 'Lemari pantry', 'Minimarket', 3, 2],
-    ['Teh celup', 'Pantry', 'kotak', 1, 3, 8000, 'Lemari pantry', 'Minimarket', 2, 2],
-    ['Gula pasir', 'Pantry', 'kg', 1, 3, 17000, 'Lemari pantry', 'Minimarket', 2, 1],
-    ['Kertas HVS A4', 'ATK', 'rim', 1, 4, 55000, 'Rak ATK', 'Toko ATK', 3, 1],
-    ['Tinta printer hitam', 'ATK', 'botol', 1, 2, 90000, 'Rak ATK', 'Toko ATK', 1, 1],
-    ['Baterai AA', 'ATK', 'pak', 1, 2, 25000, 'Rak ATK', 'Toko ATK', null, 2],
+  // A sample taken from the reference list, with made-up counts
+  const rows = [
+    ['Tissue', 'Cleaning', 'pack', 3, 10, 12000, 'Storage shelf', 'Minimarket', 6, 2],
+    ['Stella small toilet spray (Kenanga)', 'Cleaning', 'can', 3, 8, 14000, 'Storage shelf', 'Minimarket', 7, 5],
+    ['Stella Auto Refill (Royal Kenanga)', 'Cleaning', 'refill', 2, 4, 32000, 'Storage shelf', 'Minimarket', 3, 2],
+    ['Harpic', 'Cleaning', 'bottle', 1, 2, 22000, 'Bathroom cabinet', 'Minimarket', 2, 2],
+    ['Vixal', 'Cleaning', 'bottle', 1, 4, 18000, 'Bathroom cabinet', 'Minimarket', 3, 1],
+    ['Sunlight dish soap (large)', 'Cleaning', 'pouch', 1, 2, 25000, 'Kitchen sink', 'Minimarket', 2, 1],
+    ['Sponge', 'Cleaning', 'pack', 1, 2, 9000, 'Kitchen sink', 'Minimarket', 1, 1],
+    ['Trash bags', 'Cleaning', 'pack', 1, 3, 11000, 'Storage shelf', 'Minimarket', 3, 3],
+    ['Baygon', 'Cleaning', 'can', 1, 3, 38000, 'Storage shelf', 'Minimarket', 2, 2],
+    ['Cooking oil 2 L', 'Kitchen', 'pouch', 1, 2, 36000, 'Kitchen cabinet', 'Minimarket', 2, 1],
+    ['Tea bags', 'Kitchen', 'pack', 1, 3, 8000, 'Pantry', 'Minimarket', 2, 2],
+    ['Nescafé', 'Kitchen', 'pack', 1, 3, 30000, 'Pantry', 'Minimarket', 3, 1],
+    ['Sugar', 'Kitchen', 'kg', 1, 3, 17000, 'Pantry', 'Minimarket', 3, 2],
+    ['Chili sauce', 'Kitchen', 'bottle', 1, 2, 15000, 'Pantry', 'Minimarket', 1, 1],
+    ['Paracetamol', 'Health', 'strip', 2, 4, 5000, 'First aid box', 'Pharmacy', 4, 4],
+    ['Insto', 'Health', 'bottle', 1, 2, 16000, 'First aid box', 'Pharmacy', 1, 1],
+    ['Imboost', 'Health', 'strip', 1, 2, 45000, 'First aid box', 'Pharmacy', null, null],
   ];
   const d = new Date();
-  const ago = (n) => {
+  const back = (n) => {
     const x = new Date(d.getTime() - n * 86400000);
     return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
   };
-  const db = { barang: [], cek: [], beli: [], pengguna: [] };
-  items.forEach((r, i) => {
-    const id = 'b' + (i + 1);
-    db.barang.push({ id, nama: r[0], kategori: r[1], satuan: r[2], stokMin: r[3], stokIdeal: r[4], harga: r[5], lokasi: r[6], tempatBeli: r[7], aktif: 'YA', diubahOleh: 'Demo', diubahPada: '' });
-    if (r[8] !== null) db.cek.push({ id: 'c1' + i, tanggal: ago(11), barangId: id, namaBarang: r[0], sisa: r[8], oleh: 'Demo', dicatatPada: ago(11) + 'T10:00:00Z' });
-    db.cek.push({ id: 'c2' + i, tanggal: ago(4), barangId: id, namaBarang: r[0], sisa: r[9], oleh: 'Demo', dicatatPada: ago(4) + 'T10:00:00Z' });
+  const db = { items: [], checks: [], purchases: [], users: [] };
+  rows.forEach((r, i) => {
+    const id = 'i' + (i + 1);
+    db.items.push({ id, name: r[0], category: r[1], unit: r[2], minStock: r[3], idealStock: r[4], price: r[5], location: r[6], store: r[7], active: 'YES', updatedBy: 'Demo', updatedAt: '' });
+    if (r[8] !== null) db.checks.push({ id: 'a' + i, date: back(11), itemId: id, itemName: r[0], qty: r[8], by: 'Demo', recordedAt: back(11) + 'T10:00:00Z' });
+    if (r[9] !== null) db.checks.push({ id: 'b' + i, date: back(4), itemId: id, itemName: r[0], qty: r[9], by: 'Demo', recordedAt: back(4) + 'T10:00:00Z' });
   });
-  db.beli.push({ id: 'p1', tanggal: ago(7), barangId: 'b7', namaBarang: 'Galon air minum', jumlah: 4, hargaTotal: 80000, oleh: 'Demo', tempatBeli: 'Depot air', catatan: '', dicatatPada: ago(7) + 'T10:00:00Z' });
-  db.beli.push({ id: 'p2', tanggal: ago(7), barangId: 'b1', namaBarang: 'Sabun cuci piring', jumlah: 2, hargaTotal: 30000, oleh: 'Demo', tempatBeli: 'Minimarket', catatan: '', dicatatPada: ago(7) + 'T10:00:00Z' });
-  db.beli.push({ id: 'p3', tanggal: ago(1), barangId: 'b4', namaBarang: 'Tisu toilet', jumlah: 12, hargaTotal: 60000, oleh: 'Demo', tempatBeli: 'Minimarket', catatan: '', dicatatPada: ago(1) + 'T10:00:00Z' });
+  db.purchases.push({ id: 'p1', date: back(7), itemId: 'i2', itemName: rows[1][0], qty: 4, total: 56000, by: 'Demo', store: 'Minimarket', note: '', recordedAt: back(7) + 'T10:00:00Z' });
+  db.purchases.push({ id: 'p2', date: back(2), itemId: 'i1', itemName: rows[0][0], qty: 6, total: 72000, by: 'Demo', store: 'Minimarket', note: '', recordedAt: back(2) + 'T10:00:00Z' });
   return db;
 }
 async function demoApi(p) {
-  await new Promise((r) => setTimeout(r, 250));
+  await new Promise((r) => setTimeout(r, 200));
   const db = demoDb();
   const now = new Date().toISOString();
-  const put = () => localStorage.setItem('stok-demo-db', JSON.stringify(db));
-  const all = () => ({ barang: db.barang, cek: db.cek, beli: db.beli, pengguna: db.pengguna.map(({ hash, ...u }) => u) });
-  if (p.action === 'status') return { ok: true, hasUsers: db.pengguna.length > 0 };
+  const put = () => localStorage.setItem(DB_KEY, JSON.stringify(db));
+  const all = () => ({ items: db.items, checks: db.checks, purchases: db.purchases, users: db.users.map(({ hash, ...u }) => u) });
+  if (p.action === 'status') return { ok: true, hasUsers: db.users.length > 0 };
   if (p.action === 'setup') {
-    if (db.pengguna.length) return { ok: false, error: 'SUDAH_ADA_AKUN' };
-    db.pengguna.push({ id: p.user.id.toLowerCase(), nama: p.user.nama, hash: p.user.hash, aktif: 'YA', dibuatPada: now });
+    if (db.users.length) return { ok: false, error: 'ALREADY_SET_UP' };
+    db.users.push({ id: p.user.id.toLowerCase(), name: p.user.name, hash: p.user.hash, active: 'YES', createdAt: now });
     put();
-    return { ok: true, user: { id: p.user.id.toLowerCase(), nama: p.user.nama }, data: all() };
+    return { ok: true, user: { id: p.user.id.toLowerCase(), name: p.user.name }, data: all() };
   }
-  const u = db.pengguna.find((x) => p.auth && x.id === String(p.auth.id).toLowerCase() && x.hash === p.auth.hash && x.aktif !== 'TIDAK');
+  const u = db.users.find((x) => p.auth && x.id === String(p.auth.id).toLowerCase() && x.hash === p.auth.hash && x.active !== 'NO');
   if (!u) return { ok: false, error: 'AUTH' };
-  const user = { id: u.id, nama: u.nama };
   switch (p.action) {
     case 'login':
     case 'load':
-      return { ok: true, user, data: all() };
+      return { ok: true, user: { id: u.id, name: u.name }, data: all() };
     case 'saveItem': {
-      const it = Object.assign({}, p.item, { diubahOleh: u.nama, diubahPada: now });
-      const i = db.barang.findIndex((b) => b.id === it.id);
-      if (i >= 0) db.barang[i] = it;
-      else db.barang.push(it);
+      const it = Object.assign({}, p.item, { updatedBy: u.name, updatedAt: now });
+      const i = db.items.findIndex((b) => b.id === it.id);
+      if (i >= 0) db.items[i] = it;
+      else db.items.push(it);
       break;
     }
     case 'addChecks':
-      p.checks.forEach((c) => {
-        if (!db.cek.some((x) => x.id === c.id)) db.cek.push(Object.assign({}, c, { oleh: u.nama }));
-      });
+      p.checks.forEach((c) => db.checks.some((x) => x.id === c.id) || db.checks.push(Object.assign({}, c, { by: u.name })));
       break;
-    case 'addPurchase':
-      if (!db.beli.some((x) => x.id === p.purchase.id)) db.beli.push(Object.assign({}, p.purchase, { oleh: u.nama }));
+    case 'addPurchases':
+      p.purchases.forEach((c) => db.purchases.some((x) => x.id === c.id) || db.purchases.push(Object.assign({}, c, { by: u.name })));
       break;
     case 'deleteCheck':
-      db.cek = db.cek.filter((x) => x.id !== p.id);
+      db.checks = db.checks.filter((x) => x.id !== p.id);
       break;
     case 'deletePurchase':
-      db.beli = db.beli.filter((x) => x.id !== p.id);
+      db.purchases = db.purchases.filter((x) => x.id !== p.id);
       break;
     case 'saveUser': {
       const t = p.target;
-      const f = db.pengguna.find((x) => x.id === t.id.toLowerCase());
+      const f = db.users.find((x) => x.id === t.id.toLowerCase());
       if (f) {
-        if (t.aktif === 'TIDAK' && f.id === u.id) return { ok: false, error: 'TIDAK_BISA_NONAKTIFKAN_DIRI' };
-        f.nama = t.nama || f.nama;
-        f.aktif = t.aktif === 'TIDAK' ? 'TIDAK' : 'YA';
+        if (t.active === 'NO' && f.id === u.id) return { ok: false, error: 'CANNOT_DEACTIVATE_SELF' };
+        f.name = t.name || f.name;
+        f.active = t.active === 'NO' ? 'NO' : 'YES';
         if (t.hash) f.hash = t.hash;
-      } else db.pengguna.push({ id: t.id.toLowerCase(), nama: t.nama, hash: t.hash, aktif: 'YA', dibuatPada: now });
+      } else db.users.push({ id: t.id.toLowerCase(), name: t.name, hash: t.hash, active: 'YES', createdAt: now });
       break;
     }
     default:
-      return { ok: false, error: 'AKSI_TIDAK_DIKENAL' };
+      return { ok: false, error: 'UNKNOWN_ACTION' };
   }
   put();
   return { ok: true };
 }
 
 /* ------------------------------------------------------------------ */
-/* Sinkron                                                            */
+/* Sync                                                               */
 /* ------------------------------------------------------------------ */
 
 let syncing = false;
 let syncError = '';
 
-/** Simpan perubahan: langsung tampil di aplikasi, lalu dikirim ke spreadsheet. */
-function kirim(action, payload, ubahLokal) {
-  ubahLokal(S.data);
+/** Apply a change locally right away, then send it to the spreadsheet. */
+function send(action, payload, applyLocal) {
+  applyLocal(S.data);
   S.outbox.push({ action, payload, id: uid() });
   save();
   render();
@@ -216,593 +271,949 @@ async function flush() {
       const res = await api(job.action, job.payload);
       if (!res.ok && res.error === 'AUTH') {
         syncing = false;
-        return keluar('Sesi berakhir. Silakan masuk lagi.');
+        return signOut('Session expired. Please sign in again.');
       }
-      if (!res.ok) toast('Gagal disimpan: ' + res.error);
-      // Password sendiri baru saja diganti: pakai hash baru untuk permintaan berikutnya
-      const tg = job.payload && job.payload.target;
-      if (res.ok && job.action === 'saveUser' && tg && tg.hash && tg.id === S.session.id) S.session.hash = tg.hash;
+      if (!res.ok) toast('Could not save: ' + res.error);
+      const t = job.payload && job.payload.target;
+      if (res.ok && job.action === 'saveUser' && t && t.hash && t.id === S.session.id) S.session.hash = t.hash;
       S.outbox.shift();
       save();
     }
     syncError = '';
-    await muatUlang(true);
+    syncing = false;
+    await reload(true);
   } catch (e) {
-    syncError = 'Offline. Perubahan akan dikirim saat tersambung.';
+    syncError = 'Offline — changes will be sent when you reconnect.';
   } finally {
     syncing = false;
     renderSyncBar();
   }
 }
 
-async function muatUlang(diam) {
+async function reload(quiet) {
   if (!S.session) return;
   if (S.outbox.length) return flush();
   try {
     const res = await api('load');
     if (!res.ok) {
-      if (res.error === 'AUTH') return keluar('Sesi berakhir. Silakan masuk lagi.');
+      if (res.error === 'AUTH') return signOut('Session expired. Please sign in again.');
       throw new Error(res.error);
     }
-    S.data = res.data;
-    S.session.nama = res.user.nama;
+    S.data = Object.assign(EMPTY(), res.data);
+    S.session.name = res.user.name;
     S.lastSync = new Date().toISOString();
     syncError = '';
     save();
     render();
-    if (!diam) toast('Data terbaru sudah dimuat');
+    if (!quiet) toast('Up to date');
   } catch (e) {
-    syncError = 'Offline. Menampilkan data terakhir yang tersimpan.';
+    syncError = 'Offline — showing the last saved data.';
     renderSyncBar();
   }
 }
 
 /* ------------------------------------------------------------------ */
-/* Perhitungan stok                                                   */
+/* Stock maths                                                        */
 /* ------------------------------------------------------------------ */
 
-function sesudah(b, c) {
-  return b.tanggal > c.tanggal || (b.tanggal === c.tanggal && (b.dicatatPada || '') > (c.dicatatPada || ''));
+function after(p, c) {
+  return p.date > c.date || (p.date === c.date && (p.recordedAt || '') > (c.recordedAt || ''));
 }
 
-function hitung(item) {
-  const cek = S.data.cek
-    .filter((c) => c.barangId === item.id)
-    .sort((a, b) => (a.tanggal + (a.dicatatPada || '')).localeCompare(b.tanggal + (b.dicatatPada || '')));
-  const beli = S.data.beli.filter((b) => b.barangId === item.id);
-  const min = Number(item.stokMin) || 0;
-  const m = { item, cek, beli, stok: null, pakai: null, habis: null, status: 'belum', saran: 0, biaya: 0, last: null };
-  if (!cek.length) return m;
-  const last = cek[cek.length - 1];
+function calc(item) {
+  const checks = S.data.checks
+    .filter((c) => c.itemId === item.id)
+    .sort((a, b) => (a.date + (a.recordedAt || '')).localeCompare(b.date + (b.recordedAt || '')));
+  const buys = S.data.purchases.filter((b) => b.itemId === item.id);
+  const min = Number(item.minStock) || 0;
+  const m = { item, checks, buys, stock: null, perWeek: null, weeks: null, status: 'unknown', toBuy: 0, cost: 0, last: null };
+  if (!checks.length) return m;
+  const last = checks[checks.length - 1];
   m.last = last;
-  const masuk = beli.filter((b) => sesudah(b, last)).reduce((s, b) => s + (Number(b.jumlah) || 0), 0);
-  m.stok = (Number(last.sisa) || 0) + masuk;
-  // Pemakaian rata-rata dari (paling banyak) 4 jarak cek terakhir
-  const first = cek[Math.max(0, cek.length - 5)];
-  const hari = hariAntara(first.tanggal, last.tanggal);
-  if (first !== last && hari > 0) {
-    const antara = beli.filter((b) => sesudah(b, first) && !sesudah(b, last)).reduce((s, b) => s + (Number(b.jumlah) || 0), 0);
-    m.pakai = Math.max(0, (Number(first.sisa) || 0) + antara - (Number(last.sisa) || 0)) / (hari / 7);
+  m.stock = (Number(last.qty) || 0) + buys.filter((b) => after(b, last)).reduce((s, b) => s + (Number(b.qty) || 0), 0);
+  // Average use over (up to) the last 4 gaps between checks
+  const first = checks[Math.max(0, checks.length - 5)];
+  const days = daysBetween(first.date, last.date);
+  if (first !== last && days > 0) {
+    const bought = buys.filter((b) => after(b, first) && !after(b, last)).reduce((s, b) => s + (Number(b.qty) || 0), 0);
+    m.perWeek = Math.max(0, (Number(first.qty) || 0) + bought - (Number(last.qty) || 0)) / (days / 7);
   }
-  if (m.pakai > 0) m.habis = m.stok / m.pakai;
-  if (m.stok <= 0 || (m.habis !== null && m.habis < 1)) m.status = 'beli';
-  else if (m.stok <= min || (m.habis !== null && m.habis < 2)) m.status = 'menipis';
-  else m.status = 'aman';
-  if (m.status === 'beli' || m.status === 'menipis') {
-    // Beli sampai stok ideal, tapi paling sedikit cukup untuk 2 minggu pemakaian
-    const ideal = item.stokIdeal !== null && item.stokIdeal !== '' && item.stokIdeal !== undefined ? Number(item.stokIdeal) : min + 1;
-    const target = Math.max(ideal, Math.ceil((m.pakai || 0) * 2));
-    m.saran = Math.max(0, Math.ceil(target - m.stok));
-    m.biaya = m.saran * (Number(item.harga) || 0);
+  if (m.perWeek > 0) m.weeks = m.stock / m.perWeek;
+  if (m.stock <= 0 || (m.weeks !== null && m.weeks < 1)) m.status = 'buy';
+  else if (m.stock <= min || (m.weeks !== null && m.weeks < 2)) m.status = 'low';
+  else m.status = 'ok';
+  if (m.status === 'buy' || m.status === 'low') {
+    // Buy up to the ideal stock, and at least enough for two weeks of use
+    const ideal = has(item.idealStock) ? Number(item.idealStock) : min + 1;
+    m.toBuy = Math.max(0, Math.ceil(Math.max(ideal, (m.perWeek || 0) * 2) - m.stock));
+    m.cost = m.toBuy * (Number(item.price) || 0);
   }
   return m;
 }
 
-function semuaMetrik() {
-  return S.data.barang
-    .filter((b) => b.aktif !== 'TIDAK')
-    .map(hitung)
-    .sort((a, b) => STATUS[a.status].urut - STATUS[b.status].urut || (a.habis ?? 99) - (b.habis ?? 99) || a.item.nama.localeCompare(b.item.nama));
+const activeItems = () => S.data.items.filter((i) => i.active !== 'NO');
+const itemById = (id) => S.data.items.find((i) => i.id === id);
+const lastCheckDate = () => S.data.checks.reduce((mx, c) => (c.date > mx ? c.date : mx), '');
+function allCalc() {
+  return activeItems()
+    .map(calc)
+    .sort((a, b) => STATUS[a.status].order - STATUS[b.status].order || (a.weeks ?? 99) - (b.weeks ?? 99) || a.item.name.localeCompare(b.item.name));
 }
 
 /* ------------------------------------------------------------------ */
-/* Tampilan                                                           */
+/* Rendering                                                          */
 /* ------------------------------------------------------------------ */
 
-let tab = 'stok';
-let filter = 'semua';
-let cari = '';
-let cariCek = '';
+let view = 'home';
+let query = '';
+let catFilter = 'All';
+let showOk = false;
+let checkQuery = '';
+let shopOpen = false;
+let fabOpen = false;
 
 const NAV = [
-  ['stok', 'Stok', '<path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/>'],
-  ['cek', 'Cek Stok', '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8l2 2 4-4"/><path d="M9 14h6M9 17h4"/>'],
-  ['belanja', 'Belanja', '<path d="M3 4h2l2.4 11.2a2 2 0 002 1.6h7.7a2 2 0 002-1.5L21 8H6"/><circle cx="10" cy="20" r="1.3"/><circle cx="17" cy="20" r="1.3"/>'],
-  ['kelola', 'Kelola', '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>'],
+  ['home', 'Overview', 'home'],
+  ['check', 'Check stock', 'check'],
+  ['shop', 'Shopping', 'cart'],
+  ['items', 'Items', 'box'],
+  ['settings', 'Settings', 'gear'],
 ];
-const ikon = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const SHORT = { home: 'Overview', check: 'Check', shop: 'Shopping', items: 'Items', settings: 'Settings' };
 
 function render() {
+  applyTheme();
   const app = $('#app');
   if (!S.session) return renderLogin(app);
-  const tetapCek = tab === 'cek' && document.activeElement && document.activeElement.matches && document.activeElement.matches('.cek-input');
-  if (tetapCek) return renderSyncBar(); // jangan ganggu saat sedang mengetik angka
+  if (S.shop && shopOpen) return renderShopping(app);
+  // Don't redraw the check list while someone is typing a number
+  const a = document.activeElement;
+  if (view === 'check' && a && a.classList && a.classList.contains('qty-input') && $('#app .check-page')) return renderSyncBar();
+  const pages = { home: pageHome, check: pageCheck, shop: pageShop, items: pageItems, settings: pageSettings };
   app.innerHTML = `
-    <header class="top">
-      <div>
-        <div class="app-name">Stok Logistik</div>
-        <div class="who">${esc(S.session.nama)}${DEMO ? ' · <b>Mode demo</b>' : ''}</div>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><img src="./icons/icon-192.png" alt=""><div><b>Office Stock</b><small>${DEMO ? 'Demo mode' : 'Logistics tracker'}</small></div></div>
+      <nav class="side-nav">${NAV.map(([k, l, ic]) => `<button class="${view === k ? 'on' : ''}" data-view="${k}">${icon(ic)}<span>${l}</span>${k === 'home' ? badgeCount() : ''}</button>`).join('')}</nav>
+      <div class="side-foot">
+        <div class="me"><span class="avatar">${esc((S.session.name || '?')[0])}</span><div><b>${esc(S.session.name)}</b><small>@${esc(S.session.id)}</small></div></div>
+        ${themeToggle()}
       </div>
-      <button class="icon-btn" data-act="refresh" title="Muat ulang data">${ikon('<path d="M21 12a9 9 0 11-3-6.7L21 8"/><path d="M21 3v5h-5"/>')}</button>
-    </header>
-    <div id="syncbar"></div>
-    <main class="page">${{ stok: pageStok, cek: pageCek, belanja: pageBelanja, kelola: pageKelola }[tab]()}</main>
-    <nav class="bottom">${NAV.map(([k, l, p]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${ikon(p)}<span>${l}</span></button>`).join('')}</nav>`;
+    </aside>
+    <div class="main-col">
+      <header class="topbar">
+        <div class="tb-title">
+          <img class="tb-logo" src="./icons/icon-192.png" alt="">
+          <div><h1>${esc(NAV.find((n) => n[0] === view)[1])}</h1><small class="tb-sub">${topSub()}</small></div>
+        </div>
+        <div class="tb-actions">
+          <button class="btn ghost desk" data-act="startCheck">${icon('check')}Check stock</button>
+          <button class="btn ghost desk" data-act="newPurchase">${icon('cart')}Record purchase</button>
+          <button class="btn primary desk" data-act="newItem">${icon('plus')}Add item</button>
+          <button class="icon-btn mob" data-act="toggleTheme" title="Light / dark">${icon(isDark() ? 'sun' : 'moon')}</button>
+          <button class="icon-btn" data-act="refresh" title="Refresh">${icon('refresh')}</button>
+        </div>
+      </header>
+      <div id="syncbar"></div>
+      ${S.shop ? `<button class="resume" data-act="openShop">${icon('cart')}<span><b>Shopping in progress</b> · ${S.shop.list.filter((x) => x.done).length} of ${S.shop.list.length} in cart</span><em>Resume</em></button>` : ''}
+      <main class="content view-${view}">${pages[view]()}</main>
+    </div>
+    <nav class="bottom-nav">${NAV.map(([k, l, ic]) => `<button class="${view === k ? 'on' : ''}" data-view="${k}">${icon(ic)}<span>${SHORT[k]}</span></button>`).join('')}</nav>
+    ${view !== 'settings' && view !== 'check' ? fab() : ''}
+  </div>`;
   renderSyncBar();
 }
 
+function badgeCount() {
+  const n = allCalc().filter((m) => m.status === 'buy').length;
+  return n ? `<em class="nav-badge">${n}</em>` : '';
+}
+function topSub() {
+  const d = lastCheckDate();
+  return `${DEMO ? '<b>Demo</b> · ' : ''}Last check: ${d ? fdate(d) + ' (' + ago(d) + ')' : 'never'}`;
+}
+function themeToggle() {
+  return `<div class="seg" role="group" aria-label="Theme">${[
+    ['light', 'Light'],
+    ['dark', 'Dark'],
+    ['system', 'Auto'],
+  ]
+    .map(([k, l]) => `<button class="${S.theme === k ? 'on' : ''}" data-theme-set="${k}">${l}</button>`)
+    .join('')}</div>`;
+}
+function fab() {
+  return `<div class="fab-wrap ${fabOpen ? 'open' : ''}">
+    ${fabOpen ? `<div class="fab-backdrop" data-act="fab"></div>
+    <div class="fab-menu">
+      <button data-act="startShop">${icon('list')}Start shopping</button>
+      <button data-act="newItem">${icon('box')}Add item</button>
+      <button data-act="newPurchase">${icon('cart')}Record purchase</button>
+      <button data-act="startCheck">${icon('check')}Check stock</button>
+    </div>` : ''}
+    <button class="fab" data-act="fab" aria-label="Add">${icon('plus')}</button>
+  </div>`;
+}
 function renderSyncBar() {
   const el = $('#syncbar');
   if (!el) return;
-  let msg = '';
-  if (syncError) msg = syncError;
-  else if (S.outbox.length) msg = `Menyimpan ${S.outbox.length} perubahan…`;
+  const msg = syncError || (S.outbox.length ? `Saving ${S.outbox.length} change${S.outbox.length > 1 ? 's' : ''}…` : '');
   el.innerHTML = msg ? `<div class="syncbar ${syncError ? 'warn' : ''}">${esc(msg)}</div>` : '';
 }
+const pill = (st) => `<span class="pill ${STATUS[st].cls}">${STATUS[st].short}</span>`;
 
-function pill(st) {
-  return `<span class="pill ${STATUS[st].cls}">${STATUS[st].label}</span>`;
+/* ---------- Overview ---------- */
+
+function kpis(all) {
+  const c = (s) => all.filter((m) => m.status === s).length;
+  const cost = all.reduce((s, m) => s + m.cost, 0);
+  return `<section class="kpis">
+    <button class="kpi buy" data-jump="buy"><span class="kpi-n">${c('buy')}</span><span class="kpi-l">Buy now</span></button>
+    <button class="kpi low" data-jump="low"><span class="kpi-n">${c('low')}</span><span class="kpi-l">Running low</span></button>
+    <button class="kpi ok" data-jump="ok"><span class="kpi-n">${c('ok')}</span><span class="kpi-l">In stock</span></button>
+    <button class="kpi cost" data-view="shop"><span class="kpi-n">${rp(cost)}</span><span class="kpi-l">Est. shopping cost</span></button>
+  </section>`;
 }
 
-/* ---------- Halaman Stok ---------- */
+function filterBar(all) {
+  const cats = ['All'].concat(CATEGORIES.filter((c) => all.some((m) => (m.item.category || 'Other') === c)));
+  return `<div class="filter-bar">
+    <label class="search">${icon('search')}<input type="search" placeholder="Search items" value="${esc(query)}" data-input="query"></label>
+    <div class="chips">${cats.map((c) => `<button class="chip ${catFilter === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+  </div>`;
+}
+function filtered(all) {
+  const q = query.trim().toLowerCase();
+  return all.filter((m) => (catFilter === 'All' || (m.item.category || 'Other') === catFilter) && (!q || m.item.name.toLowerCase().includes(q)));
+}
 
-function pageStok() {
-  const all = semuaMetrik();
-  const count = (s) => all.filter((m) => m.status === s).length;
-  const biaya = all.reduce((s, m) => s + m.biaya, 0);
-  const q = cari.toLowerCase();
-  const list = all.filter((m) => (filter === 'semua' || m.status === filter) && (!q || m.item.nama.toLowerCase().includes(q) || (m.item.kategori || '').toLowerCase().includes(q)));
-  const chip = (k, l, n) => `<button class="chip ${filter === k ? 'on' : ''}" data-filter="${k}">${l}${n !== undefined ? ` <b>${n}</b>` : ''}</button>`;
-  const lastCek = S.data.cek.reduce((mx, c) => (c.tanggal > mx ? c.tanggal : mx), '');
+function pageHome() {
+  const all = allCalc();
+  if (!all.length) return emptyStart();
+  const list = filtered(all);
   return `
-    <section class="summary">
-      <button class="sum sum-beli" data-filter="beli"><span>${count('beli')}</span>Perlu dibeli</button>
-      <button class="sum sum-menipis" data-filter="menipis"><span>${count('menipis')}</span>Menipis</button>
-      <button class="sum sum-biaya" data-tab="belanja"><span>${fmtRp(biaya)}</span>Perkiraan belanja</button>
-    </section>
-    <p class="muted small">Cek stok terakhir: ${lastCek ? fmtTgl(lastCek, true) : 'belum ada'}</p>
-    <input class="search" type="search" placeholder="Cari barang atau kategori" value="${esc(cari)}" data-input="cari">
-    <div class="chips">${chip('semua', 'Semua', all.length)}${chip('beli', 'Beli', count('beli'))}${chip('menipis', 'Menipis', count('menipis'))}${chip('aman', 'Aman', count('aman'))}${count('belum') ? chip('belum', 'Belum dicek', count('belum')) : ''}</div>
-    <div class="list">
-      ${list.length ? list.map(kartuBarang).join('') : `<div class="empty">${all.length ? 'Tidak ada barang yang cocok.' : 'Belum ada barang. Tambahkan di menu Kelola.'}</div>`}
+    ${kpis(all)}
+    <div class="home-grid">
+      <section class="panel stock-panel">
+        <div class="panel-head"><h2>Stock</h2><span class="muted">${list.length} item${list.length === 1 ? '' : 's'}</span></div>
+        ${filterBar(all)}
+        ${stockTable(list)}
+        ${stockGroups(list)}
+      </section>
+      <aside class="side-panels">
+        ${shopPanel(all)}
+        ${activityPanel()}
+      </aside>
     </div>`;
 }
 
-function kartuBarang(m) {
+function emptyStart() {
+  return `<div class="empty big">
+    <h2>No items yet</h2>
+    <p>Add the supplies you want to track. Pick from the reference list or type your own.</p>
+    <div class="row-gap center"><button class="btn primary" data-act="openRef">${icon('list')}Pick from reference list</button><button class="btn" data-act="newItem">${icon('plus')}Add item</button></div>
+  </div>`;
+}
+
+/* Desktop: one readable table */
+function stockTable(list) {
+  if (!list.length) return '<div class="empty desk-only">No matching items.</div>';
+  return `<div class="table-wrap desk-only"><table class="stock-table">
+    <thead><tr><th>Item</th><th>Status</th><th class="num">In stock</th><th>Runs out</th><th class="num">To buy</th><th class="num">Est. cost</th></tr></thead>
+    <tbody>${list
+      .map((m) => {
+        const it = m.item;
+        return `<tr class="st-${m.status}" data-item="${esc(it.id)}" tabindex="0">
+        <td><div class="t-name">${esc(it.name)}</div><div class="t-sub">${esc(it.category || 'Other')}${it.location ? ' · ' + esc(it.location) : ''}</div></td>
+        <td>${pill(m.status)}</td>
+        <td class="num"><span class="t-qty">${m.stock === null ? '–' : n1(m.stock)}</span> <span class="t-unit">${unitOf(it)}</span></td>
+        <td>${m.stock === null ? '<span class="muted">Not checked yet</span>' : m.weeks === null ? '<span class="muted">' + (m.perWeek === 0 ? 'Not used lately' : 'Needs 2 checks') + '</span>' : esc(runsOut(m.weeks))}${m.perWeek ? `<div class="t-sub">uses ${n1(m.perWeek)} / week</div>` : ''}</td>
+        <td class="num">${m.toBuy ? `<span class="t-buy ${m.status}">${m.toBuy} ${unitOf(it)}</span>` : '<span class="muted">–</span>'}</td>
+        <td class="num">${m.cost ? rp(m.cost) : '<span class="muted">–</span>'}</td>
+      </tr>`;
+      })
+      .join('')}</tbody></table></div>`;
+}
+
+/* Phone: compact rows grouped by what needs doing */
+function stockGroups(list) {
+  const groups = [
+    ['buy', 'Buy now'],
+    ['low', 'Running low'],
+    ['unknown', 'Not checked yet'],
+    ['ok', 'In stock'],
+  ];
+  return `<div class="mob-only">${groups
+    .map(([st, title]) => {
+      const rows = list.filter((m) => m.status === st);
+      if (!rows.length) return '';
+      const collapsed = st === 'ok' && !showOk && !query;
+      return `<section class="group g-${st}" id="g-${st}">
+        <button class="group-head" ${st === 'ok' ? 'data-act="toggleOk"' : 'tabindex="-1"'}><span class="dot ${st}"></span>${title}<b>${rows.length}</b>${st === 'ok' ? `<span class="chev">${collapsed ? 'Show' : 'Hide'}</span>` : ''}</button>
+        ${collapsed ? '' : `<div class="rows">${rows.map(row).join('')}</div>`}
+      </section>`;
+    })
+    .join('') || '<div class="empty">No matching items.</div>'}</div>`;
+}
+
+function row(m) {
   const it = m.item;
-  let info = 'Belum pernah dicek';
-  if (m.stok !== null) {
-    info = m.habis !== null ? `Habis ±${fmtNum(m.habis, 1)} minggu lagi` : m.pakai === 0 ? 'Tidak terpakai sejak cek sebelumnya' : 'Pemakaian dihitung setelah 2 kali cek';
-  }
-  return `
-    <button class="card item" data-item="${esc(it.id)}">
-      <div class="item-main">
-        <div class="item-name">${esc(it.nama)}</div>
-        <div class="item-sub">${esc(it.kategori || 'Tanpa kategori')} · ${info}</div>
-      </div>
-      <div class="item-side">
-        ${pill(m.status)}
-        <div class="item-stok">${m.stok === null ? '–' : fmtNum(m.stok, 1)} <small>${esc(it.satuan || '')}</small></div>
-        ${m.saran ? `<div class="item-saran">beli ${fmtNum(m.saran)}</div>` : ''}
-      </div>
-    </button>`;
+  let meta;
+  if (m.stock === null) meta = 'Not checked yet';
+  else if (m.weeks !== null) meta = runsOut(m.weeks);
+  else if (m.perWeek === 0) meta = 'Not used since last check';
+  else meta = 'Use rate after 2 checks';
+  const action = m.toBuy
+    ? `<span class="act ${m.status}"><small>Buy</small>${m.toBuy}</span>`
+    : m.status === 'unknown'
+    ? `<span class="act unknown"><small>Check</small>?</span>`
+    : `<span class="act ok">${icon('tick')}</span>`;
+  return `<button class="srow st-${m.status}" data-item="${esc(it.id)}">
+    <span class="bar"></span>
+    <span class="s-main"><span class="s-name">${esc(it.name)}</span><span class="s-meta">${esc(meta)}</span></span>
+    <span class="s-stock"><b>${m.stock === null ? '–' : n1(m.stock)}</b><small>${unitOf(it)}</small></span>
+    ${action}
+  </button>`;
 }
 
-/* ---------- Halaman Cek Stok ---------- */
+function shopPanel(all) {
+  const need = all.filter((m) => m.toBuy > 0);
+  const total = need.reduce((s, m) => s + m.cost, 0);
+  return `<section class="panel shop-panel desk-only">
+    <div class="panel-head"><h2>Shopping list</h2><span class="muted">${need.length} item${need.length === 1 ? '' : 's'}</span></div>
+    ${need.length
+      ? `<ul class="mini-list">${need
+          .slice(0, 10)
+          .map((m) => `<li data-item="${esc(m.item.id)}"><span class="dot ${m.status}"></span><span class="ml-name">${esc(m.item.name)}</span><b>${m.toBuy}</b><small>${unitOf(m.item)}</small></li>`)
+          .join('')}${need.length > 10 ? `<li class="muted more">+${need.length - 10} more</li>` : ''}</ul>
+        <div class="panel-total"><span>Est. total</span><b>${rp(total)}</b></div>
+        <button class="btn primary block" data-act="startShop">${icon('cart')}${S.shop ? 'Resume shopping' : 'Start shopping mode'}</button>`
+      : '<p class="muted pad">Nothing to buy right now.</p>'}
+  </section>`;
+}
 
-function pageCek() {
-  if (!S.draftCek || !S.draftCek.tanggal) S.draftCek = { tanggal: today(), isi: {} };
-  const isi = S.draftCek.isi || {};
-  const terisi = Object.keys(isi).filter((k) => isi[k] !== '' && isi[k] !== null).length;
-  const q = cariCek.toLowerCase();
-  const items = S.data.barang.filter((b) => b.aktif !== 'TIDAK' && (!q || b.nama.toLowerCase().includes(q)));
+function activityPanel() {
+  const ev = S.data.checks
+    .map((c) => ({ t: c.date, k: c.recordedAt, txt: `<b>${esc(c.itemName)}</b> checked — ${n1(c.qty)} left`, by: c.by, type: 'check' }))
+    .concat(S.data.purchases.map((p) => ({ t: p.date, k: p.recordedAt, txt: `<b>${esc(p.itemName)}</b> bought — +${n1(p.qty)}`, by: p.by, type: 'buy' })))
+    .sort((a, b) => (b.t + (b.k || '')).localeCompare(a.t + (a.k || '')))
+    .slice(0, 8);
+  return `<section class="panel desk-only">
+    <div class="panel-head"><h2>Recent activity</h2></div>
+    <ul class="activity">${ev.map((e) => `<li class="${e.type}"><span>${e.txt}</span><small>${fdate(e.t)} · ${esc(e.by || '')}</small></li>`).join('') || '<li class="muted">No activity yet.</li>'}</ul>
+  </section>`;
+}
+
+/* ---------- Check stock ---------- */
+
+function pageCheck() {
+  if (!S.draft) S.draft = { date: today(), values: {} };
+  const vals = S.draft.values;
+  const items = activeItems();
+  const filled = Object.keys(vals).filter((k) => vals[k] !== '' && itemById(k)).length;
+  const q = checkQuery.trim().toLowerCase();
+  const shown = items.filter((i) => !q || i.name.toLowerCase().includes(q));
   const groups = {};
-  items.forEach((b) => (groups[b.kategori || 'Lainnya'] = groups[b.kategori || 'Lainnya'] || []).push(b));
-  const order = Object.keys(groups).sort((a, b) => (KATEGORI.indexOf(a) + 1 || 99) - (KATEGORI.indexOf(b) + 1 || 99));
-  return `
-    <h1>Cek Stok</h1>
-    <p class="muted">Hitung sisa barang di tempatnya, lalu isi angkanya. Barang yang dikosongkan tidak ikut disimpan.</p>
-    <label class="field inline"><span>Tanggal cek</span><input type="date" value="${esc(S.draftCek.tanggal)}" data-input="tglcek" max="${today()}"></label>
-    <input class="search" type="search" placeholder="Cari barang" value="${esc(cariCek)}" data-input="caricek">
-    ${order
-      .map(
-        (g) => `<h2 class="group">${esc(g)}</h2><div class="list">${groups[g]
-          .sort((a, b) => a.nama.localeCompare(b.nama))
-          .map((b) => {
-            const m = hitung(b);
-            const v = isi[b.id] ?? '';
-            return `<div class="card cek-row ${v !== '' ? 'filled' : ''}">
-              <div class="item-main">
-                <div class="item-name">${esc(b.nama)}</div>
-                <div class="item-sub">${m.last ? `Terakhir ${fmtNum(m.last.sisa, 1)} (${fmtTgl(m.last.tanggal)})` : 'Belum pernah dicek'}${b.lokasi ? ' · ' + esc(b.lokasi) : ''}</div>
-              </div>
-              <div class="stepper">
-                <button data-step="-1" data-id="${esc(b.id)}" aria-label="Kurangi">−</button>
-                <input class="cek-input" type="number" inputmode="decimal" min="0" step="any" placeholder="${esc(b.satuan || '')}" value="${esc(v)}" data-cek="${esc(b.id)}">
-                <button data-step="1" data-id="${esc(b.id)}" aria-label="Tambah">+</button>
-              </div>
-            </div>`;
-          })
-          .join('')}</div>`
-      )
-      .join('') || '<div class="empty">Belum ada barang. Tambahkan di menu Kelola.</div>'}
-    <div class="sticky-action">
-      <button class="btn primary block" data-act="simpanCek" ${terisi ? '' : 'disabled'}>${terisi ? `Simpan ${terisi} barang` : 'Isi sisa barang dulu'}</button>
-    </div>`;
+  shown.forEach((i) => (groups[i.category || 'Other'] = groups[i.category || 'Other'] || []).push(i));
+  const order = Object.keys(groups).sort((a, b) => (CATEGORIES.indexOf(a) + 1 || 99) - (CATEGORIES.indexOf(b) + 1 || 99));
+  const pct = items.length ? Math.round((filled / items.length) * 100) : 0;
+  return `<div class="check-page">
+    <div class="check-main">
+      <p class="lead">Count what's left of each item and enter the number. Empty items are skipped. <span class="muted">Tip: the first tap on − or + starts from the last count.</span></p>
+      <div class="check-tools">
+        <label class="field inline"><span>Date</span><input type="date" value="${esc(S.draft.date)}" max="${today()}" data-input="checkDate"></label>
+        <label class="search">${icon('search')}<input type="search" placeholder="Find item" value="${esc(checkQuery)}" data-input="checkQuery"></label>
+      </div>
+      ${order
+        .map(
+          (g) => `<section class="check-group"><h3>${esc(g)} <span>${groups[g].length}</span></h3><div class="check-rows">${groups[g]
+            .sort((a, b) => a.name.localeCompare(b.name))
+            .map((i) => {
+              const m = calc(i);
+              const v = vals[i.id] ?? '';
+              return `<div class="crow ${v !== '' ? 'filled' : ''}" data-row="${esc(i.id)}">
+                <div class="c-main"><div class="c-name">${esc(i.name)}</div>
+                <div class="c-meta">${m.last ? `Last: <b>${n1(m.last.qty)}</b> ${unitOf(i)} · ${fdate(m.last.date)}` : 'Never checked'}${i.location ? ' · ' + esc(i.location) : ''}</div></div>
+                <div class="stepper">
+                  <button data-step="-1" data-id="${esc(i.id)}" aria-label="Less">−</button>
+                  <input class="qty-input" type="number" inputmode="decimal" min="0" step="any" placeholder="${esc(i.unit || 'qty')}" value="${esc(v)}" data-qty="${esc(i.id)}">
+                  <button data-step="1" data-id="${esc(i.id)}" aria-label="More">+</button>
+                </div>
+              </div>`;
+            })
+            .join('')}</div></section>`
+        )
+        .join('') || '<div class="empty">No items to check yet. Add items first.</div>'}
+    </div>
+    <aside class="check-side desk-only">
+      <div class="panel sticky">
+        <div class="panel-head"><h2>Progress</h2></div>
+        <div class="progress"><div style="width:${pct}%"></div></div>
+        <p class="prog-txt"><b data-filled>${filled}</b> of ${items.length} items entered</p>
+        <button class="btn primary block big" data-act="saveCheck" ${filled ? '' : 'disabled'}>Save check</button>
+        <button class="btn ghost block" data-act="clearCheck">Clear entries</button>
+      </div>
+    </aside>
+    <div class="savebar mob-only">
+      <span><b data-filled>${filled}</b> / ${items.length} entered</span>
+      <button class="btn primary" data-act="saveCheck" ${filled ? '' : 'disabled'}>Save check</button>
+    </div>
+  </div>`;
 }
 
-function simpanCek() {
-  const isi = S.draftCek.isi || {};
-  const tanggal = S.draftCek.tanggal || today();
+function setDraft(id, v) {
+  S.draft = S.draft || { date: today(), values: {} };
+  if (v === '' || v === null) delete S.draft.values[id];
+  else S.draft.values[id] = v;
+  save();
+  const r = $(`[data-row="${CSS.escape(id)}"]`);
+  if (r) r.classList.toggle('filled', v !== '' && v !== null);
+  const n = Object.keys(S.draft.values).filter((k) => itemById(k)).length;
+  $$('[data-filled]').forEach((e) => (e.textContent = n));
+  $$('[data-act="saveCheck"]').forEach((b) => (b.disabled = !n));
+  const total = activeItems().length;
+  const bar = $('.progress div');
+  if (bar) bar.style.width = (total ? Math.round((n / total) * 100) : 0) + '%';
+}
+
+function saveCheck() {
+  const vals = S.draft.values;
+  const date = S.draft.date || today();
   const now = new Date().toISOString();
-  const checks = Object.keys(isi)
-    .filter((k) => isi[k] !== '' && isi[k] !== null && !isNaN(Number(isi[k])))
-    .map((barangId) => {
-      const b = S.data.barang.find((x) => x.id === barangId) || {};
-      return { id: uid(), tanggal, barangId, namaBarang: b.nama || '', sisa: Number(isi[barangId]), oleh: S.session.nama, dicatatPada: now };
-    });
+  const checks = Object.keys(vals)
+    .filter((k) => vals[k] !== '' && !isNaN(Number(vals[k])) && itemById(k))
+    .map((itemId) => ({ id: uid(), date, itemId, itemName: itemById(itemId).name, qty: Number(vals[itemId]), by: S.session.name, recordedAt: now }));
   if (!checks.length) return;
-  S.draftCek = { tanggal: today(), isi: {} };
-  kirim('addChecks', { checks }, (d) => d.cek.push(...checks));
-  toast(`${checks.length} barang tercatat`);
-  tab = 'stok';
-  filter = 'semua';
-  render();
+  S.draft = null;
+  view = 'home';
+  if (document.activeElement) document.activeElement.blur();
+  send('addChecks', { checks }, (d) => d.checks.push(...checks));
+  const all = allCalc();
+  const buy = all.filter((m) => m.status === 'buy').length;
+  const low = all.filter((m) => m.status === 'low').length;
+  modal(
+    'Stock check saved',
+    `<div class="result">
+      <div class="result-icon">${icon('tick')}</div>
+      <p><b>${checks.length}</b> item${checks.length > 1 ? 's' : ''} recorded.</p>
+      <div class="result-kpis"><div class="kpi buy"><span class="kpi-n">${buy}</span><span class="kpi-l">Buy now</span></div><div class="kpi low"><span class="kpi-n">${low}</span><span class="kpi-l">Running low</span></div></div>
+      ${buy + low ? `<button class="btn primary block big" data-act="startShop">${icon('cart')}Switch to shopping mode</button>` : '<p class="muted">Everything is stocked. Nothing to buy.</p>'}
+      <button class="btn ghost block" data-act="close">Later</button>
+    </div>`
+  );
 }
 
-/* ---------- Halaman Belanja ---------- */
+/* ---------- Shopping (planning page) ---------- */
 
-function pageBelanja() {
-  const all = semuaMetrik().filter((m) => m.status === 'beli' || m.status === 'menipis');
-  const total = all.reduce((s, m) => s + m.biaya, 0);
-  const recent = S.data.beli.slice().sort((a, b) => (b.tanggal + b.dicatatPada).localeCompare(a.tanggal + a.dicatatPada)).slice(0, 15);
-  return `
-    <h1>Belanja</h1>
-    <div class="row-between">
-      <h2 class="group">Daftar belanja</h2>
-      ${all.length ? `<button class="btn small" data-act="salinDaftar">Salin / bagikan</button>` : ''}
-    </div>
-    <div class="list">
-      ${all.length
-        ? all
-            .map(
-              (m) => `<div class="card shop">
-          <div class="item-main">
-            <div class="item-name">${esc(m.item.nama)} ${pill(m.status)}</div>
-            <div class="item-sub">Sisa ${fmtNum(m.stok, 1)} ${esc(m.item.satuan || '')}${m.item.tempatBeli ? ' · ' + esc(m.item.tempatBeli) : ''}</div>
-          </div>
-          <div class="item-side">
-            <div class="item-stok">${fmtNum(m.saran)} <small>${esc(m.item.satuan || '')}</small></div>
-            <div class="item-sub">${m.biaya ? fmtRp(m.biaya) : ''}</div>
-            <button class="btn tiny" data-beli="${esc(m.item.id)}" data-qty="${m.saran}">Sudah dibeli</button>
-          </div>
-        </div>`
-            )
-            .join('')
-        : '<div class="empty">Semua stok aman. Belum ada yang perlu dibeli.</div>'}
-    </div>
-    ${all.length ? `<div class="total">Perkiraan biaya <b>${fmtRp(total)}</b></div>` : ''}
-    <button class="btn primary block" data-beli="">+ Catat belanja</button>
-    <h2 class="group">Belanja terakhir</h2>
-    <div class="list">
-      ${recent.length
-        ? recent
-            .map(
-              (b) => `<div class="card log">
-          <div class="item-main">
-            <div class="item-name">${esc(b.namaBarang)} · ${fmtNum(b.jumlah, 1)}</div>
-            <div class="item-sub">${fmtTgl(b.tanggal, true)} · ${esc(b.oleh || '')}${b.hargaTotal ? ' · ' + fmtRp(b.hargaTotal) : ''}${b.catatan ? ' · ' + esc(b.catatan) : ''}</div>
-          </div>
-          <button class="icon-btn danger" data-hapusbeli="${esc(b.id)}" title="Hapus catatan">${ikon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>')}</button>
-        </div>`
-            )
-            .join('')
-        : '<div class="empty">Belum ada catatan belanja.</div>'}
-    </div>`;
+function pageShop() {
+  const all = allCalc();
+  const need = all.filter((m) => m.toBuy > 0);
+  const total = need.reduce((s, m) => s + m.cost, 0);
+  const recent = S.data.purchases.slice().sort((a, b) => (b.date + (b.recordedAt || '')).localeCompare(a.date + (a.recordedAt || ''))).slice(0, 20);
+  return `<div class="two-col">
+    <section class="panel">
+      <div class="panel-head"><h2>Shopping list</h2><span class="muted">${need.length} item${need.length === 1 ? '' : 's'}</span></div>
+      ${need.length
+        ? `<div class="rows">${need.map(row).join('')}</div>
+          <div class="panel-total"><span>Est. total</span><b>${rp(total)}</b></div>
+          <div class="row-gap"><button class="btn primary big grow" data-act="startShop">${icon('cart')}${S.shop ? 'Resume shopping' : 'Start shopping mode'}</button><button class="btn big" data-act="copyList">Share list</button></div>`
+        : `<div class="empty">Nothing needs buying right now.</div><button class="btn block" data-act="startShop">${icon('cart')}Start an empty shopping list</button>`}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Recent purchases</h2><button class="btn small" data-act="newPurchase">${icon('plus')}Record</button></div>
+      <div class="log-list">${recent
+        .map(
+          (p) => `<div class="log"><div class="l-body"><div class="l-name">${esc(p.itemName)} <b class="plus">+${n1(p.qty)}</b></div><div class="l-meta">${fdate(p.date, true)} · ${esc(p.by || '')}${p.total ? ' · ' + rp(p.total) : ''}${p.store ? ' · ' + esc(p.store) : ''}</div></div>
+          <button class="icon-btn danger" data-delpurchase="${esc(p.id)}" title="Delete">${icon('trash')}</button></div>`
+        )
+        .join('') || '<div class="empty">No purchases recorded yet.</div>'}</div>
+    </section>
+  </div>`;
 }
 
-function teksDaftar() {
-  const all = semuaMetrik().filter((m) => m.status === 'beli' || m.status === 'menipis');
-  const baris = (s) =>
-    all
-      .filter((m) => m.status === s)
-      .map((m) => `- ${m.item.nama}: ${fmtNum(m.saran)} ${m.item.satuan || ''}`.trim())
-      .join('\n');
-  const total = all.reduce((s, m) => s + m.biaya, 0);
-  let t = `*Daftar Belanja Logistik*\n${fmtTgl(today(), true)}\n`;
-  if (all.some((m) => m.status === 'beli')) t += `\nPerlu dibeli:\n${baris('beli')}\n`;
-  if (all.some((m) => m.status === 'menipis')) t += `\nMenipis:\n${baris('menipis')}\n`;
-  t += `\nPerkiraan biaya: ${fmtRp(total)}`;
-  return t;
+function listText() {
+  const need = allCalc().filter((m) => m.toBuy > 0);
+  const lines = (st) => need.filter((m) => m.status === st).map((m) => `- ${m.item.name}: ${m.toBuy} ${m.item.unit || ''}`.trim()).join('\n');
+  let t = `*Office shopping list*\n${fdate(today(), true)}\n`;
+  if (need.some((m) => m.status === 'buy')) t += `\nBuy now:\n${lines('buy')}\n`;
+  if (need.some((m) => m.status === 'low')) t += `\nRunning low:\n${lines('low')}\n`;
+  return t + `\nEst. total: ${rp(need.reduce((s, m) => s + m.cost, 0))}`;
 }
-
-async function salinDaftar() {
-  const t = teksDaftar();
+async function copyList() {
+  const t = listText();
   if (navigator.share) {
     try {
-      await navigator.share({ text: t });
-      return;
+      return await navigator.share({ text: t });
     } catch (e) {
       if (e.name === 'AbortError') return;
     }
   }
   try {
     await navigator.clipboard.writeText(t);
-    toast('Daftar belanja disalin');
+    toast('Shopping list copied');
   } catch (e) {
-    modal('Daftar belanja', `<textarea class="copybox" readonly>${esc(t)}</textarea>`);
+    modal('Shopping list', `<textarea class="copybox" readonly>${esc(t)}</textarea>`);
   }
 }
 
-function formBeli(barangId, qty) {
-  const items = S.data.barang.filter((b) => b.aktif !== 'TIDAK').sort((a, b) => a.nama.localeCompare(b.nama));
-  const b0 = items.find((b) => b.id === barangId);
-  modal(
-    'Catat belanja',
-    `<form id="f-beli" class="form">
-      <label class="field"><span>Tanggal</span><input type="date" name="tanggal" value="${today()}" max="${today()}" required></label>
-      <label class="field"><span>Barang</span><select name="barangId" required>
-        <option value="">Pilih barang</option>
-        ${items.map((b) => `<option value="${esc(b.id)}" ${b.id === barangId ? 'selected' : ''}>${esc(b.nama)}</option>`).join('')}
-      </select></label>
-      <div class="two">
-        <label class="field"><span>Jumlah <small id="beli-satuan">${esc(b0 ? b0.satuan : '')}</small></span><input type="number" name="jumlah" inputmode="decimal" min="0" step="any" value="${qty || ''}" required></label>
-        <label class="field"><span>Harga total (Rp)</span><input type="number" name="hargaTotal" inputmode="numeric" min="0" step="any" value="${b0 && qty && b0.harga ? b0.harga * qty : ''}"></label>
+/* ---------- Shopping mode ---------- */
+
+function startShop() {
+  closeModal();
+  fabOpen = false;
+  if (!S.shop) {
+    const need = allCalc().filter((m) => m.toBuy > 0);
+    S.shop = { startedAt: new Date().toISOString(), list: need.map((m) => ({ itemId: m.item.id, qty: m.toBuy, done: false })) };
+    save();
+  }
+  shopOpen = true;
+  render();
+  window.scrollTo(0, 0);
+}
+
+function renderShopping(app) {
+  const list = S.shop.list.filter((x) => itemById(x.itemId));
+  const todo = list.filter((x) => !x.done);
+  const done = list.filter((x) => x.done);
+  const pct = list.length ? Math.round((done.length / list.length) * 100) : 0;
+  const card = (x) => {
+    const it = itemById(x.itemId);
+    const m = calc(it);
+    return `<div class="shop-row ${x.done ? 'done' : ''}">
+      <button class="tick" data-toggle="${esc(x.itemId)}" aria-label="${x.done ? 'Mark as not bought' : 'Mark as bought'}">${icon('tick')}</button>
+      <div class="sh-main" data-toggle="${esc(x.itemId)}">
+        <div class="sh-name">${esc(it.name)}</div>
+        <div class="sh-meta">${m.stock === null ? 'not checked' : `${n1(m.stock)} ${unitOf(it)} left`}${it.store ? ' · ' + esc(it.store) : ''}</div>
       </div>
-      <label class="field"><span>Tempat beli</span><input name="tempatBeli" value="${esc(b0 ? b0.tempatBeli : '')}"></label>
-      <label class="field"><span>Catatan</span><input name="catatan" placeholder="Opsional"></label>
-      <button class="btn primary block" type="submit">Simpan</button>
-    </form>`
-  );
-  const f = $('#f-beli');
-  const isiOtomatis = () => {
-    const b = S.data.barang.find((x) => x.id === f.barangId.value);
-    $('#beli-satuan').textContent = b ? b.satuan || '' : '';
-    if (b && b.harga && f.jumlah.value) f.hargaTotal.value = b.harga * Number(f.jumlah.value);
-    if (b && !f.tempatBeli.value) f.tempatBeli.value = b.tempatBeli || '';
+      <div class="sh-qty">
+        <button data-shopstep="-1" data-id="${esc(x.itemId)}" aria-label="Less">−</button>
+        <span><b>${n1(x.qty)}</b><small>${unitOf(it)}</small></span>
+        <button data-shopstep="1" data-id="${esc(x.itemId)}" aria-label="More">+</button>
+      </div>
+    </div>`;
   };
-  f.barangId.addEventListener('change', isiOtomatis);
-  f.jumlah.addEventListener('input', isiOtomatis);
-  f.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const b = S.data.barang.find((x) => x.id === f.barangId.value);
-    if (!b) return;
-    const purchase = {
-      id: uid(),
-      tanggal: f.tanggal.value || today(),
-      barangId: b.id,
-      namaBarang: b.nama,
-      jumlah: Number(f.jumlah.value),
-      hargaTotal: f.hargaTotal.value === '' ? null : Number(f.hargaTotal.value),
-      oleh: S.session.nama,
-      tempatBeli: f.tempatBeli.value.trim(),
-      catatan: f.catatan.value.trim(),
-      dicatatPada: new Date().toISOString(),
-    };
-    tutupModal();
-    kirim('addPurchase', { purchase }, (d) => d.beli.push(purchase));
-    toast('Belanja tercatat');
-  });
+  app.innerHTML = `<div class="shopping">
+    <header class="shop-top">
+      <button class="icon-btn" data-act="exitShop" title="Back to app">${icon('close')}</button>
+      <div class="shop-title"><h1>Shopping</h1><small><b>${done.length}</b> of ${list.length} in cart</small></div>
+      <button class="btn small ghost" data-act="peekStock">${icon('chart')}Stock</button>
+    </header>
+    <div class="progress thick"><div style="width:${pct}%"></div></div>
+    <main class="shop-body">
+      ${todo.length ? `<h3 class="shop-sec">To buy · ${todo.length}</h3>${todo.map(card).join('')}` : list.length ? '<div class="all-done">Everything is in the cart</div>' : '<div class="empty">The list is empty. Add items below.</div>'}
+      <button class="add-line" data-act="shopAdd">${icon('plus')}Add an item to this list</button>
+      ${done.length ? `<h3 class="shop-sec">In cart · ${done.length}</h3>${done.map(card).join('')}` : ''}
+      <button class="link-btn" data-act="cancelShop">Cancel this shopping trip</button>
+    </main>
+    <footer class="shop-foot">
+      <button class="btn primary big block" data-act="finishShop" ${done.length ? '' : 'disabled'}>${done.length ? `Finish & record ${done.length} purchase${done.length > 1 ? 's' : ''}` : 'Tick items as you buy them'}</button>
+    </footer>
+  </div>`;
 }
 
-/* ---------- Halaman Kelola ---------- */
-
-function pageKelola() {
-  const barang = S.data.barang.slice().sort((a, b) => (a.aktif === 'TIDAK') - (b.aktif === 'TIDAK') || a.nama.localeCompare(b.nama));
-  const users = S.data.pengguna || [];
-  const cek = S.data.cek.slice().sort((a, b) => (b.tanggal + b.dicatatPada).localeCompare(a.tanggal + a.dicatatPada)).slice(0, 20);
-  return `
-    <h1>Kelola</h1>
-    <div class="row-between"><h2 class="group">Barang (${barang.filter((b) => b.aktif !== 'TIDAK').length})</h2><button class="btn small" data-editbarang="">+ Barang</button></div>
-    <div class="list">${barang
-      .map(
-        (b) => `<button class="card item ${b.aktif === 'TIDAK' ? 'off' : ''}" data-editbarang="${esc(b.id)}">
-        <div class="item-main"><div class="item-name">${esc(b.nama)}</div>
-        <div class="item-sub">${esc(b.kategori || '')} · min ${fmtNum(b.stokMin, 1)} · ideal ${fmtNum(b.stokIdeal, 1)} ${esc(b.satuan || '')}${b.aktif === 'TIDAK' ? ' · tidak aktif' : ''}</div></div>
-        <span class="chev">›</span></button>`
-      )
-      .join('') || '<div class="empty">Belum ada barang.</div>'}</div>
-
-    <div class="row-between"><h2 class="group">Akun (${users.filter((u) => u.aktif !== 'TIDAK').length})</h2><button class="btn small" data-edituser="">+ Akun</button></div>
-    <div class="list">${users
-      .map(
-        (u) => `<button class="card item ${u.aktif === 'TIDAK' ? 'off' : ''}" data-edituser="${esc(u.id)}">
-        <div class="item-main"><div class="item-name">${esc(u.nama)}${u.id === S.session.id ? ' <small class="muted">(kamu)</small>' : ''}</div>
-        <div class="item-sub">ID: ${esc(u.id)}${u.aktif === 'TIDAK' ? ' · tidak aktif' : ''}</div></div><span class="chev">›</span></button>`
-      )
-      .join('')}</div>
-
-    <h2 class="group">Riwayat cek stok</h2>
-    <div class="list">${cek
-      .map(
-        (c) => `<div class="card log"><div class="item-main"><div class="item-name">${esc(c.namaBarang)} · sisa ${fmtNum(c.sisa, 1)}</div>
-        <div class="item-sub">${fmtTgl(c.tanggal, true)} · ${esc(c.oleh || '')}</div></div>
-        <button class="icon-btn danger" data-hapuscek="${esc(c.id)}" title="Hapus catatan">${ikon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>')}</button></div>`
-      )
-      .join('') || '<div class="empty">Belum ada cek stok.</div>'}</div>
-
-    <h2 class="group">Sinkron</h2>
-    <div class="card info">
-      <div>${DEMO ? 'Mode demo: data hanya tersimpan di browser ini. Isi <code>sheetsUrl</code> di config.js untuk menyambung ke spreadsheet.' : 'Tersambung ke Google Sheets.'}</div>
-      <div class="muted small">Terakhir dimuat: ${S.lastSync ? new Date(S.lastSync).toLocaleString('id-ID') : '–'}${S.outbox.length ? ` · ${S.outbox.length} perubahan menunggu` : ''}</div>
-      ${DEMO ? '<button class="btn small" data-act="resetDemo">Kembalikan data demo</button>' : ''}
-    </div>
-    <button class="btn block" data-act="keluar">Keluar</button>
-    <p class="muted small center">Stok Logistik Kantor v1</p>`;
+function shopToggle(id) {
+  const x = S.shop.list.find((l) => l.itemId === id);
+  if (!x) return;
+  x.done = !x.done;
+  save();
+  render();
+}
+function shopStep(id, d) {
+  const x = S.shop.list.find((l) => l.itemId === id);
+  if (!x) return;
+  x.qty = Math.max(0, (Number(x.qty) || 0) + d);
+  if (x.qty === 0) {
+    if (confirm('Remove this item from the list?')) S.shop.list = S.shop.list.filter((l) => l !== x);
+    else x.qty = 1;
+  }
+  save();
+  render();
 }
 
-function formBarang(id) {
-  const b = S.data.barang.find((x) => x.id === id) || { aktif: 'YA' };
-  const baru = !b.id;
-  const kat = KATEGORI.includes(b.kategori) || !b.kategori ? KATEGORI : KATEGORI.concat(b.kategori);
+function shopAdd() {
+  const inList = new Set(S.shop.list.map((x) => x.itemId));
+  const opts = allCalc().filter((m) => !inList.has(m.item.id));
   modal(
-    baru ? 'Tambah barang' : 'Ubah barang',
-    `<form id="f-barang" class="form">
-      <label class="field"><span>Nama barang</span><input name="nama" value="${esc(b.nama || '')}" required maxlength="80"></label>
-      <div class="two">
-        <label class="field"><span>Kategori</span><select name="kategori">${kat.map((k) => `<option ${k === (b.kategori || 'Lainnya') ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label>
-        <label class="field"><span>Satuan</span><input name="satuan" value="${esc(b.satuan || '')}" placeholder="botol, pak, rim" required></label>
-      </div>
-      <div class="two">
-        <label class="field"><span>Stok minimum</span><input type="number" name="stokMin" min="0" step="any" inputmode="decimal" value="${b.stokMin ?? ''}" required></label>
-        <label class="field"><span>Stok ideal</span><input type="number" name="stokIdeal" min="0" step="any" inputmode="decimal" value="${b.stokIdeal ?? ''}" required></label>
-      </div>
-      <p class="hint">Stok minimum: batas mulai menipis. Stok ideal: jumlah yang dituju setelah belanja.</p>
-      <label class="field"><span>Harga satuan (Rp)</span><input type="number" name="harga" min="0" step="any" inputmode="numeric" value="${b.harga ?? ''}"></label>
-      <div class="two">
-        <label class="field"><span>Lokasi simpan</span><input name="lokasi" value="${esc(b.lokasi || '')}"></label>
-        <label class="field"><span>Tempat beli</span><input name="tempatBeli" value="${esc(b.tempatBeli || '')}"></label>
-      </div>
-      ${baru ? '' : `<label class="check"><input type="checkbox" name="aktif" ${b.aktif !== 'TIDAK' ? 'checked' : ''}> Masih dipakai (hilangkan centang untuk menyembunyikan barang ini)</label>`}
-      <button class="btn primary block" type="submit">Simpan</button>
+    'Add to shopping list',
+    `<label class="search">${icon('search')}<input type="search" placeholder="Find item" data-input="pick"></label>
+    <div class="pick-list">${opts
+      .map((m) => `<button class="pick" data-pick="${esc(m.item.id)}" data-name="${esc(m.item.name.toLowerCase())}"><span class="dot ${m.status}"></span><span class="pk-name">${esc(m.item.name)}</span><small>${m.stock === null ? '' : n1(m.stock) + ' ' + unitOf(m.item) + ' left'}</small></button>`)
+      .join('') || '<p class="muted">Every item is already on the list.</p>'}</div>
+    <button class="btn ghost block" data-act="newItem">${icon('plus')}New item not in the list</button>`
+  );
+}
+
+function peekStock() {
+  const all = allCalc();
+  const sec = (st, title) => {
+    const r = all.filter((m) => m.status === st);
+    return r.length
+      ? `<h3 class="peek-h"><span class="dot ${st}"></span>${title} <span class="muted">${r.length}</span></h3><ul class="peek">${r
+          .map((m) => `<li><span>${esc(m.item.name)}</span><b>${m.stock === null ? '–' : n1(m.stock)}</b><small>${unitOf(m.item)}</small></li>`)
+          .join('')}</ul>`
+      : '';
+  };
+  modal('Stock right now', `${sec('buy', 'Buy now')}${sec('low', 'Running low')}${sec('unknown', 'Not checked')}${sec('ok', 'In stock')}`);
+}
+
+function finishShop() {
+  const done = S.shop.list.filter((x) => x.done && itemById(x.itemId));
+  const left = S.shop.list.filter((x) => !x.done).length;
+  modal(
+    'Record purchases',
+    `<form id="f-finish" class="form">
+      <div class="two"><label class="field"><span>Date</span><input type="date" name="date" value="${today()}" max="${today()}"></label>
+      <label class="field"><span>Store</span><input name="store" placeholder="e.g. Minimarket"></label></div>
+      <div class="finish-list">${done
+        .map((x) => {
+          const it = itemById(x.itemId);
+          return `<div class="fin-row"><div class="fin-name">${esc(it.name)}<small>${n1(x.qty)} ${unitOf(it)}</small></div>
+          <label class="field"><span>Total price (Rp)</span><input type="number" inputmode="numeric" min="0" name="p_${esc(x.itemId)}" value="${it.price ? it.price * x.qty : ''}"></label></div>`;
+        })
+        .join('')}</div>
+      ${left ? `<p class="hint">${left} unticked item${left > 1 ? 's' : ''} will be dropped from this trip. They stay on the shopping list if still needed.</p>` : ''}
+      <button class="btn primary block big" type="submit">Save ${done.length} purchase${done.length > 1 ? 's' : ''}</button>
+      <button class="btn ghost block" type="button" data-act="close">Back to shopping</button>
     </form>`
   );
-  $('#f-barang').addEventListener('submit', (e) => {
+  $('#f-finish').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = e.target;
-    const nama = f.nama.value.trim();
-    if (S.data.barang.some((x) => x.id !== b.id && x.nama.toLowerCase() === nama.toLowerCase())) return toast('Nama barang sudah ada');
-    const n = (v) => (v === '' ? null : Number(v));
-    const item = {
-      id: b.id || uid(),
-      nama,
-      kategori: f.kategori.value,
-      satuan: f.satuan.value.trim(),
-      stokMin: n(f.stokMin.value),
-      stokIdeal: n(f.stokIdeal.value),
-      harga: n(f.harga.value),
-      lokasi: f.lokasi.value.trim(),
-      tempatBeli: f.tempatBeli.value.trim(),
-      aktif: baru || f.aktif.checked ? 'YA' : 'TIDAK',
-      diubahOleh: S.session.nama,
-      diubahPada: new Date().toISOString(),
-    };
-    tutupModal();
-    kirim('saveItem', { item }, (d) => {
-      const i = d.barang.findIndex((x) => x.id === item.id);
-      if (i >= 0) d.barang[i] = item;
-      else d.barang.push(item);
+    const now = new Date().toISOString();
+    const purchases = done.map((x) => {
+      const it = itemById(x.itemId);
+      const v = f['p_' + x.itemId].value;
+      return { id: uid(), date: f.date.value || today(), itemId: it.id, itemName: it.name, qty: Number(x.qty), total: v === '' ? null : Number(v), by: S.session.name, store: f.store.value.trim() || it.store || '', note: '', recordedAt: now };
     });
-    toast(baru ? 'Barang ditambahkan' : 'Barang disimpan');
+    S.shop = null;
+    shopOpen = false;
+    view = 'home';
+    closeModal();
+    send('addPurchases', { purchases }, (d) => d.purchases.push(...purchases));
+    toast(`${purchases.length} purchase${purchases.length > 1 ? 's' : ''} recorded`);
   });
 }
 
-function formUser(id) {
-  const u = (S.data.pengguna || []).find((x) => x.id === id);
-  const baru = !u;
-  const diri = u && u.id === S.session.id;
+/* ---------- Items ---------- */
+
+function pageItems() {
+  const items = S.data.items.slice().sort((a, b) => (a.active === 'NO') - (b.active === 'NO') || (CATEGORIES.indexOf(a.category) + 1 || 99) - (CATEGORIES.indexOf(b.category) + 1 || 99) || a.name.localeCompare(b.name));
+  if (!items.length) return emptyStart();
+  const q = query.trim().toLowerCase();
+  const list = items.filter((i) => (catFilter === 'All' || (i.category || 'Other') === catFilter) && (!q || i.name.toLowerCase().includes(q)));
+  const cats = ['All'].concat(CATEGORIES.filter((c) => items.some((i) => (i.category || 'Other') === c)));
+  return `
+    <div class="items-head">
+      <label class="search">${icon('search')}<input type="search" placeholder="Search items" value="${esc(query)}" data-input="query"></label>
+      <div class="row-gap"><button class="btn" data-act="openRef">${icon('list')}Reference list</button><button class="btn primary" data-act="newItem">${icon('plus')}Add item</button></div>
+    </div>
+    <div class="chips">${cats.map((c) => `<button class="chip ${catFilter === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    <div class="item-grid">${list
+      .map((i) => {
+        const m = calc(i);
+        return `<button class="icard ${i.active === 'NO' ? 'off' : ''}" data-edit="${esc(i.id)}">
+          <div class="ic-top"><span class="ic-name">${esc(i.name)}</span>${i.active === 'NO' ? '<span class="pill unknown">Hidden</span>' : pill(m.status)}</div>
+          <div class="ic-facts">
+            <span><small>Min</small>${n1(i.minStock)}</span><span><small>Ideal</small>${n1(i.idealStock)}</span><span><small>Unit</small>${esc(i.unit || '–')}</span><span><small>Price</small>${i.price ? rp(i.price) : '–'}</span>
+          </div>
+          <div class="ic-sub">${esc(i.category || 'Other')}${i.location ? ' · ' + esc(i.location) : ''}${i.store ? ' · ' + esc(i.store) : ''}</div>
+        </button>`;
+      })
+      .join('') || '<div class="empty">No matching items.</div>'}</div>`;
+}
+
+function itemForm(id) {
+  const it = itemById(id) || { active: 'YES' };
+  const isNew = !it.id;
+  const cats = CATEGORIES.includes(it.category) || !it.category ? CATEGORIES : CATEGORIES.concat(it.category);
   modal(
-    baru ? 'Tambah akun' : diri ? 'Akun saya' : 'Ubah akun',
+    isNew ? 'Add item' : 'Edit item',
+    `<form id="f-item" class="form">
+      <label class="field"><span>Item name</span><input name="name" list="ref-names" value="${esc(it.name || '')}" required maxlength="80" autocomplete="off" placeholder="Type, or pick a suggestion"></label>
+      <datalist id="ref-names">${REF.map((r) => `<option value="${esc(r.name)}">`).join('')}</datalist>
+      <div class="two">
+        <label class="field"><span>Category</span><select name="category">${cats.map((c) => `<option ${c === (it.category || 'Other') ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+        <label class="field"><span>Unit</span><input name="unit" value="${esc(it.unit || '')}" placeholder="bottle, pack, can" required></label>
+      </div>
+      <div class="two">
+        <label class="field"><span>Min stock</span><input type="number" name="minStock" min="0" step="any" inputmode="decimal" value="${it.minStock ?? ''}" required></label>
+        <label class="field"><span>Ideal stock</span><input type="number" name="idealStock" min="0" step="any" inputmode="decimal" value="${it.idealStock ?? ''}" required></label>
+      </div>
+      <p class="hint"><b>Min</b> = when it counts as running low. <b>Ideal</b> = how many you want after shopping.</p>
+      <label class="field"><span>Unit price (Rp)</span><input type="number" name="price" min="0" step="any" inputmode="numeric" value="${it.price ?? ''}"></label>
+      <div class="two">
+        <label class="field"><span>Stored at</span><input name="location" value="${esc(it.location || '')}" placeholder="e.g. Pantry"></label>
+        <label class="field"><span>Usually bought at</span><input name="store" value="${esc(it.store || '')}" placeholder="e.g. Minimarket"></label>
+      </div>
+      ${isNew ? '' : `<label class="check"><input type="checkbox" name="active" ${it.active !== 'NO' ? 'checked' : ''}> Still in use (untick to hide this item)</label>`}
+      <button class="btn primary block big" type="submit">Save item</button>
+      ${isNew ? '' : `<button class="btn ghost block" type="button" data-act="detail" data-id="${esc(it.id)}">View stock history</button>`}
+    </form>`
+  );
+  const f = $('#f-item');
+  f.name.addEventListener('change', () => {
+    const r = REF.find((x) => x.name.toLowerCase() === f.name.value.trim().toLowerCase());
+    if (!r) return;
+    f.category.value = r.category;
+    if (!f.unit.value) f.unit.value = r.unit;
+    if (!f.minStock.value) f.minStock.value = 1;
+    if (!f.idealStock.value) f.idealStock.value = Math.max(2, r.monthly || 0);
+  });
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = f.name.value.trim();
+    if (S.data.items.some((x) => x.id !== it.id && x.name.toLowerCase() === name.toLowerCase())) return toast('An item with this name already exists');
+    const n = (v) => (v === '' ? null : Number(v));
+    const item = {
+      id: it.id || uid(),
+      name,
+      category: f.category.value,
+      unit: f.unit.value.trim(),
+      minStock: n(f.minStock.value),
+      idealStock: n(f.idealStock.value),
+      price: n(f.price.value),
+      location: f.location.value.trim(),
+      store: f.store.value.trim(),
+      active: isNew || f.active.checked ? 'YES' : 'NO',
+      updatedBy: S.session.name,
+      updatedAt: new Date().toISOString(),
+    };
+    closeModal();
+    if (isNew && S.shop && shopOpen) S.shop.list.push({ itemId: item.id, qty: 1, done: false });
+    send('saveItem', { item }, (d) => {
+      const i = d.items.findIndex((x) => x.id === item.id);
+      if (i >= 0) d.items[i] = item;
+      else d.items.push(item);
+    });
+    toast(isNew ? 'Item added' : 'Item saved');
+  });
+}
+
+function openRef() {
+  const have = new Set(S.data.items.map((i) => i.name.toLowerCase()));
+  const groups = {};
+  REF.forEach((r) => (groups[r.category] = groups[r.category] || []).push(r));
+  modal(
+    'Reference list',
+    `<p class="hint">Tick the items you want to track. They start with min 1 — you can edit everything afterwards, and add items that are not on this list.</p>
+    <form id="f-ref" class="form">
+      ${Object.keys(groups)
+        .map(
+          (g) => `<h3 class="ref-h">${esc(g)}</h3><div class="ref-list">${groups[g]
+            .map((r) => {
+              const added = have.has(r.name.toLowerCase());
+              return `<label class="ref ${added ? 'added' : ''}"><input type="checkbox" name="r" value="${esc(r.name)}" ${added ? 'disabled checked' : ''}><span>${esc(r.name)}</span><small>${added ? 'added' : esc(r.unit)}</small></label>`;
+            })
+            .join('')}</div>`
+        )
+        .join('')}
+      <div class="sticky-foot"><button class="btn primary block big" type="submit">Add selected items</button></div>
+    </form>`
+  );
+  $('#f-ref').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const picked = $$('#f-ref input[name=r]:checked:not(:disabled)').map((x) => REF.find((r) => r.name === x.value));
+    if (!picked.length) return toast('Nothing selected');
+    closeModal();
+    const now = new Date().toISOString();
+    const items = picked.map((r) => ({ id: uid(), name: r.name, category: r.category, unit: r.unit, minStock: 1, idealStock: Math.max(2, r.monthly || 0), price: null, location: '', store: '', active: 'YES', updatedBy: S.session.name, updatedAt: now }));
+    items.forEach((item) => S.outbox.push({ action: 'saveItem', payload: { item }, id: uid() }));
+    S.data.items.push(...items);
+    save();
+    render();
+    flush();
+    toast(`${items.length} item${items.length > 1 ? 's' : ''} added`);
+  });
+}
+
+/* ---------- Item detail ---------- */
+
+function detail(id) {
+  const it = itemById(id);
+  if (!it) return;
+  const m = calc(it);
+  const hist = m.checks
+    .map((c) => ({ t: c.date, k: c.recordedAt, txt: `Checked — <b>${n1(c.qty)}</b> left`, by: c.by }))
+    .concat(m.buys.map((p) => ({ t: p.date, k: p.recordedAt, txt: `Bought — <b>+${n1(p.qty)}</b>${p.total ? ' · ' + rp(p.total) : ''}`, by: p.by, buy: true })))
+    .sort((a, b) => (b.t + (b.k || '')).localeCompare(a.t + (a.k || '')))
+    .slice(0, 12);
+  modal(
+    it.name,
+    `<div class="detail">
+      <div class="d-head">${pill(m.status)}<span class="muted">${esc(it.category || 'Other')}${it.location ? ' · ' + esc(it.location) : ''}</span></div>
+      <div class="d-stats">
+        <div class="big-stat"><span>${m.stock === null ? '–' : n1(m.stock)}</span><small>${unitOf(it)} in stock</small></div>
+        <div class="big-stat ${m.toBuy ? m.status : ''}"><span>${m.toBuy || '–'}</span><small>to buy${m.cost ? ' · ' + rp(m.cost) : ''}</small></div>
+        <div><span>${m.perWeek === null ? '–' : n1(m.perWeek)}</span><small>used per week</small></div>
+        <div><span>${m.weeks === null ? '–' : esc(runsOut(m.weeks).replace(' left', ''))}</span><small>until empty</small></div>
+      </div>
+      <p class="muted small">Min ${n1(it.minStock)} · ideal ${n1(it.idealStock)} · ${it.price ? rp(it.price) + ' per ' + esc(it.unit || 'unit') : 'no price set'}${it.store ? ' · ' + esc(it.store) : ''}</p>
+      <h3>History</h3>
+      <ul class="timeline">${hist.map((h) => `<li class="${h.buy ? 'in' : ''}"><span>${h.txt}</span><small>${fdate(h.t, true)} · ${esc(h.by || '')}</small></li>`).join('') || '<li class="muted">No history yet.</li>'}</ul>
+      <div class="two">
+        <button class="btn" data-edit="${esc(it.id)}">${icon('edit')}Edit</button>
+        <button class="btn primary" data-buy="${esc(it.id)}" data-qty="${m.toBuy || ''}">${icon('cart')}Record purchase</button>
+      </div>
+    </div>`
+  );
+}
+
+/* ---------- Record a single purchase ---------- */
+
+function purchaseForm(itemId, qty) {
+  const items = activeItems().sort((a, b) => a.name.localeCompare(b.name));
+  const it0 = itemById(itemId);
+  modal(
+    'Record purchase',
+    `<form id="f-buy" class="form">
+      <label class="field"><span>Item</span><select name="itemId" required><option value="">Choose item</option>${items.map((i) => `<option value="${esc(i.id)}" ${i.id === itemId ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
+      <div class="two">
+        <label class="field"><span>Quantity <small id="buy-unit">${esc(it0 ? it0.unit : '')}</small></span><input type="number" name="qty" inputmode="decimal" min="0" step="any" value="${qty || ''}" required></label>
+        <label class="field"><span>Total price (Rp)</span><input type="number" name="total" inputmode="numeric" min="0" value="${it0 && qty && it0.price ? it0.price * qty : ''}"></label>
+      </div>
+      <div class="two">
+        <label class="field"><span>Date</span><input type="date" name="date" value="${today()}" max="${today()}"></label>
+        <label class="field"><span>Store</span><input name="store" value="${esc(it0 ? it0.store : '')}"></label>
+      </div>
+      <label class="field"><span>Note</span><input name="note" placeholder="Optional"></label>
+      <button class="btn primary block big" type="submit">Save purchase</button>
+    </form>`
+  );
+  const f = $('#f-buy');
+  const auto = () => {
+    const i = itemById(f.itemId.value);
+    $('#buy-unit').textContent = i ? i.unit || '' : '';
+    if (i && i.price && f.qty.value) f.total.value = i.price * Number(f.qty.value);
+    if (i && !f.store.value) f.store.value = i.store || '';
+  };
+  f.itemId.addEventListener('change', auto);
+  f.qty.addEventListener('input', auto);
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const i = itemById(f.itemId.value);
+    if (!i) return;
+    const p = { id: uid(), date: f.date.value || today(), itemId: i.id, itemName: i.name, qty: Number(f.qty.value), total: f.total.value === '' ? null : Number(f.total.value), by: S.session.name, store: f.store.value.trim(), note: f.note.value.trim(), recordedAt: new Date().toISOString() };
+    closeModal();
+    send('addPurchases', { purchases: [p] }, (d) => d.purchases.push(p));
+    toast('Purchase recorded');
+  });
+}
+
+/* ---------- Settings ---------- */
+
+function pageSettings() {
+  const users = S.data.users || [];
+  const checks = S.data.checks.slice().sort((a, b) => (b.date + (b.recordedAt || '')).localeCompare(a.date + (a.recordedAt || ''))).slice(0, 25);
+  return `<div class="two-col">
+    <div class="stack">
+      <section class="panel">
+        <div class="panel-head"><h2>Appearance</h2></div>
+        <div class="set-row"><span>Theme</span>${themeToggle()}</div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Team accounts</h2><button class="btn small" data-user="">${icon('plus')}Add</button></div>
+        <div class="log-list">${users
+          .map(
+            (u) => `<button class="log user ${u.active === 'NO' ? 'off' : ''}" data-user="${esc(u.id)}"><span class="avatar">${esc((u.name || '?')[0])}</span><div class="l-body"><div class="l-name">${esc(u.name)}${u.id === S.session.id ? ' <span class="muted">(you)</span>' : ''}</div><div class="l-meta">@${esc(u.id)}${u.active === 'NO' ? ' · deactivated' : ''}</div></div></button>`
+          )
+          .join('')}</div>
+        <p class="hint pad">Everyone has the same access. Tap your own name to change your password.</p>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Sync</h2></div>
+        <p class="pad">${DEMO ? 'Demo mode: data is saved in this browser only. Set <code>sheetsUrl</code> in config.js to connect the spreadsheet.' : 'Connected to Google Sheets.'}</p>
+        <p class="muted small pad">Last updated: ${S.lastSync ? new Date(S.lastSync).toLocaleString('en-GB') : '–'}${S.outbox.length ? ` · ${S.outbox.length} change(s) waiting` : ''}</p>
+        ${DEMO ? '<div class="pad"><button class="btn small" data-act="resetDemo">Reset demo data</button></div>' : ''}
+      </section>
+      <button class="btn block danger-outline" data-act="signOut">${icon('out')}Sign out</button>
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>Stock check history</h2></div>
+      <p class="hint pad">Delete an entry if a number was typed wrong.</p>
+      <div class="log-list">${checks
+        .map(
+          (c) => `<div class="log"><div class="l-body"><div class="l-name">${esc(c.itemName)} — <b>${n1(c.qty)}</b> left</div><div class="l-meta">${fdate(c.date, true)} · ${esc(c.by || '')}</div></div>
+          <button class="icon-btn danger" data-delcheck="${esc(c.id)}" title="Delete">${icon('trash')}</button></div>`
+        )
+        .join('') || '<div class="empty">No checks yet.</div>'}</div>
+    </section>
+  </div>`;
+}
+
+function userForm(id) {
+  const u = (S.data.users || []).find((x) => x.id === id);
+  const isNew = !u;
+  const self = u && u.id === S.session.id;
+  modal(
+    isNew ? 'Add account' : self ? 'My account' : 'Edit account',
     `<form id="f-user" class="form">
-      <label class="field"><span>Nama</span><input name="nama" value="${esc(u ? u.nama : '')}" required maxlength="60"></label>
-      <label class="field"><span>ID login</span><input name="userid" value="${esc(u ? u.id : '')}" ${baru ? '' : 'readonly'} required pattern="[a-zA-Z0-9._-]{3,40}" autocapitalize="off" autocomplete="off" title="Minimal 3 huruf/angka, tanpa spasi"></label>
-      <label class="field"><span>${baru ? 'Password' : 'Password baru'}</span><input name="pw" type="password" minlength="6" ${baru ? 'required' : 'placeholder="Kosongkan kalau tidak diganti"'} autocomplete="new-password"></label>
-      ${baru || diri ? '' : `<label class="check"><input type="checkbox" name="aktif" ${u.aktif !== 'TIDAK' ? 'checked' : ''}> Akun aktif (hilangkan centang supaya tidak bisa masuk lagi)</label>`}
-      <p class="hint">${baru ? 'Berikan ID dan password ini ke petugas. Mereka bisa menggantinya sendiri lewat Kelola → nama mereka.' : 'Password minimal 6 karakter.'}</p>
-      <button class="btn primary block" type="submit">Simpan</button>
+      <label class="field"><span>Name</span><input name="uname" value="${esc(u ? u.name : '')}" required maxlength="60"></label>
+      <label class="field"><span>Login ID</span><input name="userid" value="${esc(u ? u.id : '')}" ${isNew ? '' : 'readonly'} required pattern="[a-zA-Z0-9._-]{3,40}" autocapitalize="off" autocomplete="off" title="At least 3 letters or numbers, no spaces"></label>
+      <label class="field"><span>${isNew ? 'Password' : 'New password'}</span><input name="pw" type="password" minlength="6" ${isNew ? 'required' : 'placeholder="Leave empty to keep the current one"'} autocomplete="new-password"></label>
+      ${isNew || self ? '' : `<label class="check"><input type="checkbox" name="active" ${u.active !== 'NO' ? 'checked' : ''}> Account active (untick to block sign-in)</label>`}
+      <p class="hint">${isNew ? 'Share the login ID and password with the person. They can change the password later.' : 'Passwords need at least 6 characters.'}</p>
+      <button class="btn primary block big" type="submit">Save</button>
     </form>`
   );
   $('#f-user').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
     const tid = f.userid.value.trim().toLowerCase();
-    if (baru && (S.data.pengguna || []).some((x) => x.id === tid)) return toast('ID sudah dipakai');
-    const target = { id: tid, nama: f.nama.value.trim(), aktif: !baru && !diri && !f.aktif.checked ? 'TIDAK' : 'YA' };
+    if (isNew && (S.data.users || []).some((x) => x.id === tid)) return toast('That login ID is taken');
+    const target = { id: tid, name: f.uname.value.trim(), active: !isNew && !self && !f.active.checked ? 'NO' : 'YES' };
     if (f.pw.value) target.hash = await hashPassword(tid, f.pw.value);
-    tutupModal();
-    kirim('saveUser', { target }, (d) => {
-      const i = d.pengguna.findIndex((x) => x.id === tid);
-      const pub = { id: tid, nama: target.nama, aktif: target.aktif };
-      if (i >= 0) Object.assign(d.pengguna[i], pub);
-      else d.pengguna.push(pub);
+    closeModal();
+    if (self) S.session.name = target.name;
+    send('saveUser', { target }, (d) => {
+      const i = d.users.findIndex((x) => x.id === tid);
+      const pub = { id: tid, name: target.name, active: target.active };
+      if (i >= 0) Object.assign(d.users[i], pub);
+      else d.users.push(pub);
     });
-    if (diri) S.session.nama = target.nama;
-    toast('Akun disimpan');
+    toast('Account saved');
   });
-}
-
-/* ---------- Detail barang ---------- */
-
-function detailBarang(id) {
-  const b = S.data.barang.find((x) => x.id === id);
-  if (!b) return;
-  const m = hitung(b);
-  const riwayat = m.cek
-    .map((c) => ({ t: c.tanggal, k: c.dicatatPada, txt: `Dicek: sisa ${fmtNum(c.sisa, 1)}`, oleh: c.oleh }))
-    .concat(m.beli.map((p) => ({ t: p.tanggal, k: p.dicatatPada, txt: `Dibeli: +${fmtNum(p.jumlah, 1)}${p.hargaTotal ? ' (' + fmtRp(p.hargaTotal) + ')' : ''}`, oleh: p.oleh, beli: true })))
-    .sort((a, b2) => (b2.t + b2.k).localeCompare(a.t + a.k))
-    .slice(0, 12);
-  modal(
-    b.nama,
-    `<div class="detail">
-      <div class="detail-head">${pill(m.status)} <span class="muted">${esc(b.kategori || '')}</span></div>
-      <div class="stats">
-        <div><span>${m.stok === null ? '–' : fmtNum(m.stok, 1)}</span>Stok sekarang (${esc(b.satuan || '')})</div>
-        <div><span>${m.pakai === null ? '–' : fmtNum(m.pakai, 1)}</span>Pemakaian / minggu</div>
-        <div><span>${m.habis === null ? '–' : '±' + fmtNum(m.habis, 1)}</span>Minggu sampai habis</div>
-        <div><span>${m.saran ? fmtNum(m.saran) : '–'}</span>Saran beli</div>
-      </div>
-      <p class="muted small">Minimum ${fmtNum(b.stokMin, 1)} · ideal ${fmtNum(b.stokIdeal, 1)} · ${b.harga ? fmtRp(b.harga) + ' / ' + esc(b.satuan || 'satuan') : 'harga belum diisi'}${b.lokasi ? ' · disimpan di ' + esc(b.lokasi) : ''}</p>
-      <h3>Riwayat</h3>
-      <ul class="timeline">${riwayat.map((r) => `<li class="${r.beli ? 'in' : ''}"><b>${fmtTgl(r.t, true)}</b> ${esc(r.txt)} <span class="muted">· ${esc(r.oleh || '')}</span></li>`).join('') || '<li class="muted">Belum ada riwayat.</li>'}</ul>
-      <div class="two">
-        <button class="btn" data-editbarang="${esc(b.id)}">Ubah barang</button>
-        <button class="btn primary" data-beli="${esc(b.id)}" data-qty="${m.saran || ''}">Catat belanja</button>
-      </div>
-    </div>`
-  );
 }
 
 /* ---------- Modal ---------- */
 
-function modal(judul, isi) {
-  $('#modal-root').innerHTML = `<div class="overlay" data-act="tutup"><div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(judul)}">
-    <div class="sheet-head"><h2>${esc(judul)}</h2><button class="icon-btn" data-act="tutup" aria-label="Tutup">✕</button></div>
-    <div class="sheet-body">${isi}</div></div></div>`;
-  const first = $('#modal-root input:not([readonly]), #modal-root select');
-  if (first && window.innerWidth > 700) first.focus();
+function modal(title, body) {
+  $('#modal-root').innerHTML = `<div class="overlay" data-act="overlay"><div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    <div class="sheet-head"><h2>${esc(title)}</h2><button class="icon-btn" data-act="close" aria-label="Close">${icon('close')}</button></div>
+    <div class="sheet-body">${body}</div></div></div>`;
+  document.body.classList.add('modal-open');
 }
-function tutupModal() {
+function closeModal() {
   $('#modal-root').innerHTML = '';
+  document.body.classList.remove('modal-open');
 }
 
-/* ---------- Login ---------- */
+/* ---------- Sign in ---------- */
 
-let modeSetup = false;
+let setupMode = false;
 
 function renderLogin(app) {
-  app.innerHTML = `
-    <div class="login">
-      <div class="login-card">
-        <img src="./icons/icon-192.png" alt="" class="login-logo">
-        <h1>Stok Logistik Kantor</h1>
-        ${modeSetup
-          ? `<p class="muted">Spreadsheet masih kosong. Buat akun pertama untuk mulai.</p>
-          <form id="f-setup" class="form">
-            <label class="field"><span>Nama</span><input name="nama" required></label>
-            <label class="field"><span>ID login</span><input name="userid" required pattern="[a-zA-Z0-9._-]{3,40}" autocapitalize="off" title="Minimal 3 huruf/angka, tanpa spasi"></label>
-            <label class="field"><span>Password</span><input name="pw" type="password" minlength="6" required autocomplete="new-password"></label>
-            <button class="btn primary block" type="submit">Buat akun & masuk</button>
-          </form>`
-          : `<form id="f-login" class="form">
-            <label class="field"><span>ID</span><input name="userid" required autocapitalize="off" autocomplete="username"></label>
-            <label class="field"><span>Password</span><input name="pw" type="password" required autocomplete="current-password"></label>
-            <button class="btn primary block" type="submit">Masuk</button>
-          </form>
-          ${DEMO ? '<p class="demo-note">Mode demo · ID <b>demo</b> · password <b>demo123</b></p>' : ''}`}
-        <p class="login-err" id="login-err"></p>
-      </div>
-    </div>`;
+  app.innerHTML = `<div class="login">
+    <div class="login-card">
+      <img src="./icons/icon-192.png" alt="" class="login-logo">
+      <h1>Office Stock</h1>
+      <p class="muted">Track supplies, weekly checks and shopping.</p>
+      ${setupMode
+        ? `<p class="hint">The spreadsheet is empty. Create the first account to begin.</p>
+        <form id="f-setup" class="form">
+          <label class="field"><span>Your name</span><input name="uname" required></label>
+          <label class="field"><span>Login ID</span><input name="userid" required pattern="[a-zA-Z0-9._-]{3,40}" autocapitalize="off" title="At least 3 letters or numbers, no spaces"></label>
+          <label class="field"><span>Password</span><input name="pw" type="password" minlength="6" required autocomplete="new-password"></label>
+          <button class="btn primary block big" type="submit">Create account & sign in</button>
+        </form>`
+        : `<form id="f-login" class="form">
+          <label class="field"><span>Login ID</span><input name="userid" required autocapitalize="off" autocomplete="username"></label>
+          <label class="field"><span>Password</span><input name="pw" type="password" required autocomplete="current-password"></label>
+          <button class="btn primary block big" type="submit">Sign in</button>
+        </form>
+        ${DEMO ? '<p class="demo-note">Demo mode · ID <b>demo</b> · password <b>demo123</b></p>' : ''}`}
+      <p class="login-err" id="login-err"></p>
+      <div class="login-theme">${themeToggle()}</div>
+    </div>
+  </div>`;
   const err = (t) => ($('#login-err').textContent = t);
   const fl = $('#f-login');
   if (fl)
@@ -811,16 +1222,16 @@ function renderLogin(app) {
       const id = fl.userid.value.trim().toLowerCase();
       const btn = fl.querySelector('button');
       btn.disabled = true;
-      btn.textContent = 'Memeriksa…';
+      btn.textContent = 'Checking…';
       try {
         const hash = await hashPassword(id, fl.pw.value);
         const res = await api('login', { auth: { id, hash } });
-        if (!res.ok) throw new Error(res.error === 'AUTH' ? 'ID atau password salah.' : res.error);
-        masuk(res, hash);
+        if (!res.ok) throw new Error(res.error === 'AUTH' ? 'Wrong login ID or password.' : res.error);
+        signIn(res, hash);
       } catch (ex) {
-        err(ex.message === 'Failed to fetch' ? 'Tidak bisa tersambung. Periksa internet.' : ex.message);
+        err(ex.message === 'Failed to fetch' ? 'Cannot connect. Check your internet.' : ex.message);
         btn.disabled = false;
-        btn.textContent = 'Masuk';
+        btn.textContent = 'Sign in';
       }
     });
   const fs = $('#f-setup');
@@ -830,172 +1241,268 @@ function renderLogin(app) {
       const id = fs.userid.value.trim().toLowerCase();
       try {
         const hash = await hashPassword(id, fs.pw.value);
-        const res = await api('setup', { user: { id, nama: fs.nama.value.trim(), hash } });
+        const res = await api('setup', { user: { id, name: fs.uname.value.trim(), hash } });
         if (!res.ok) throw new Error(res.error);
-        modeSetup = false;
-        masuk(res, hash);
+        setupMode = false;
+        signIn(res, hash);
       } catch (ex) {
         err(ex.message);
       }
     });
 }
 
-function masuk(res, hash) {
-  S.session = { id: res.user.id, nama: res.user.nama, hash };
-  S.data = res.data;
+function signIn(res, hash) {
+  S.session = { id: res.user.id, name: res.user.name, hash };
+  S.data = Object.assign(EMPTY(), res.data);
   S.lastSync = new Date().toISOString();
   S.outbox = [];
-  tab = 'stok';
+  view = 'home';
+  shopOpen = !!S.shop;
   save();
   render();
 }
 
-function keluar(pesan) {
+function signOut(msg) {
   S.session = null;
   S.outbox = [];
-  S.data = { barang: [], cek: [], beli: [], pengguna: [] };
+  S.data = EMPTY();
+  S.shop = null;
+  S.draft = null;
   save();
-  tutupModal();
+  closeModal();
   render();
-  if (pesan) toast(pesan);
-  cekSetup();
+  if (msg) toast(msg);
+  checkSetup();
 }
 
-async function cekSetup() {
+async function checkSetup() {
   if (DEMO) {
     const db = demoDb();
-    if (!db.pengguna.length) {
-      db.pengguna.push({ id: 'demo', nama: 'Petugas Demo', hash: await hashPassword('demo', 'demo123'), aktif: 'YA', dibuatPada: '' });
-      localStorage.setItem('stok-demo-db', JSON.stringify(db));
+    if (!db.users.length) {
+      db.users.push({ id: 'demo', name: 'Demo User', hash: await hashPassword('demo', 'demo123'), active: 'YES', createdAt: '' });
+      localStorage.setItem(DB_KEY, JSON.stringify(db));
     }
     return;
   }
   try {
     const res = await api('status');
     if (res.ok && !res.hasUsers && !S.session) {
-      modeSetup = true;
+      setupMode = true;
       render();
     }
   } catch (e) {}
 }
 
 /* ------------------------------------------------------------------ */
-/* Event                                                              */
+/* Events                                                             */
 /* ------------------------------------------------------------------ */
 
+function go(v) {
+  view = v;
+  fabOpen = false;
+  query = '';
+  catFilter = 'All';
+  closeModal();
+  render();
+  window.scrollTo(0, 0);
+}
+
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('button, [data-act], .overlay');
+  const t = e.target.closest('button, [data-toggle], [data-act="overlay"], tr[data-item], li[data-item]');
   if (!t) return;
   const d = t.dataset;
-  if (d.act === 'tutup' && (e.target === t || t.tagName === 'BUTTON')) return tutupModal();
-  if (d.tab) {
-    tab = d.tab;
-    tutupModal();
-    render();
-    window.scrollTo(0, 0);
+  if (d.act === 'overlay') {
+    if (e.target === t) closeModal();
     return;
   }
-  if (d.filter !== undefined) {
-    filter = d.filter;
-    tab = 'stok';
+  if (d.view) return go(d.view);
+  if (d.themeSet) {
+    S.theme = d.themeSet;
+    save();
     return render();
   }
-  if (d.item) return detailBarang(d.item);
-  if (d.beli !== undefined) return formBeli(d.beli, Number(d.qty) || '');
-  if (d.editbarang !== undefined) return formBarang(d.editbarang);
-  if (d.edituser !== undefined) return formUser(d.edituser);
+  if (d.cat) {
+    catFilter = d.cat;
+    return render();
+  }
+  if (d.jump) {
+    if (view !== 'home') go('home');
+    if (d.jump === 'ok' && !showOk) {
+      showOk = true;
+      render();
+    }
+    const el = $('#g-' + d.jump);
+    if (el && el.offsetParent) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    else if (window.innerWidth >= 1000) {
+      catFilter = 'All';
+      render();
+    }
+    return;
+  }
+  if (d.item) return detail(d.item);
+  if (d.edit) return itemForm(d.edit);
+  if (d.buy !== undefined) return purchaseForm(d.buy, Number(d.qty) || '');
+  if (d.user !== undefined) return userForm(d.user);
+  if (d.toggle) return shopToggle(d.toggle);
+  if (d.shopstep) return shopStep(d.id, Number(d.shopstep));
+  if (d.pick) {
+    S.shop.list.push({ itemId: d.pick, qty: calc(itemById(d.pick)).toBuy || 1, done: false });
+    save();
+    closeModal();
+    return render();
+  }
   if (d.step) {
-    const inp = $(`[data-cek="${CSS.escape(d.id)}"]`);
-    const cur = inp.value === '' ? (hitung(S.data.barang.find((b) => b.id === d.id)).last?.sisa ?? 0) - (Number(d.step) > 0 ? 1 : -1) : Number(inp.value);
-    inp.value = Math.max(0, cur + Number(d.step));
-    setDraft(d.id, inp.value);
+    const inp = $(`[data-qty="${CSS.escape(d.id)}"]`);
+    let v;
+    if (inp.value === '') {
+      const m = calc(itemById(d.id));
+      v = m.last ? Number(m.last.qty) : 0; // first tap starts from the last count
+    } else v = Math.max(0, Number(inp.value) + Number(d.step));
+    inp.value = v;
+    return setDraft(d.id, String(v));
+  }
+  if (d.delpurchase) {
+    const p = S.data.purchases.find((x) => x.id === d.delpurchase);
+    if (p && confirm(`Delete purchase "${p.itemName}" (+${p.qty}) from ${fdate(p.date, true)}?`)) send('deletePurchase', { id: p.id }, (dt) => (dt.purchases = dt.purchases.filter((x) => x.id !== p.id)));
     return;
   }
-  if (d.hapusbeli) {
-    const b = S.data.beli.find((x) => x.id === d.hapusbeli);
-    if (b && confirm(`Hapus catatan belanja ${b.namaBarang} (${b.jumlah}) tanggal ${fmtTgl(b.tanggal, true)}?`))
-      kirim('deletePurchase', { id: b.id }, (dt) => (dt.beli = dt.beli.filter((x) => x.id !== b.id)));
-    return;
-  }
-  if (d.hapuscek) {
-    const c = S.data.cek.find((x) => x.id === d.hapuscek);
-    if (c && confirm(`Hapus catatan cek ${c.namaBarang} (sisa ${c.sisa}) tanggal ${fmtTgl(c.tanggal, true)}?`))
-      kirim('deleteCheck', { id: c.id }, (dt) => (dt.cek = dt.cek.filter((x) => x.id !== c.id)));
+  if (d.delcheck) {
+    const c = S.data.checks.find((x) => x.id === d.delcheck);
+    if (c && confirm(`Delete check "${c.itemName}" (${c.qty} left) from ${fdate(c.date, true)}?`)) send('deleteCheck', { id: c.id }, (dt) => (dt.checks = dt.checks.filter((x) => x.id !== c.id)));
     return;
   }
   switch (d.act) {
+    case 'close':
+      return closeModal();
+    case 'fab':
+      fabOpen = !fabOpen;
+      return render();
     case 'refresh':
-      return muatUlang(false);
-    case 'simpanCek':
-      return simpanCek();
-    case 'salinDaftar':
-      return salinDaftar();
-    case 'keluar':
-      if (!S.outbox.length || confirm('Masih ada perubahan yang belum terkirim. Tetap keluar?')) keluar();
+      return reload(false);
+    case 'toggleTheme':
+      S.theme = isDark() ? 'light' : 'dark';
+      save();
+      return render();
+    case 'toggleOk':
+      showOk = !showOk;
+      return render();
+    case 'startCheck':
+      return go('check');
+    case 'saveCheck':
+      return saveCheck();
+    case 'clearCheck':
+      if (S.draft && Object.keys(S.draft.values).length && confirm('Clear all numbers entered so far?')) {
+        S.draft = null;
+        save();
+        render();
+      }
+      return;
+    case 'newItem':
+      if (fabOpen) {
+        fabOpen = false;
+        render();
+      }
+      return itemForm('');
+    case 'newPurchase':
+      if (fabOpen) {
+        fabOpen = false;
+        render();
+      }
+      return purchaseForm('', '');
+    case 'detail':
+      return detail(d.id);
+    case 'openRef':
+      return openRef();
+    case 'startShop':
+      return startShop();
+    case 'openShop':
+      shopOpen = true;
+      return render();
+    case 'exitShop':
+      shopOpen = false;
+      return render();
+    case 'cancelShop':
+      if (confirm('Cancel this shopping trip? Nothing will be recorded.')) {
+        S.shop = null;
+        shopOpen = false;
+        save();
+        render();
+      }
+      return;
+    case 'peekStock':
+      return peekStock();
+    case 'shopAdd':
+      return shopAdd();
+    case 'finishShop':
+      return finishShop();
+    case 'copyList':
+      return copyList();
+    case 'signOut':
+      if (!S.outbox.length || confirm('Some changes are not sent yet. Sign out anyway?')) signOut();
       return;
     case 'resetDemo':
-      if (confirm('Kembalikan semua data demo ke awal?')) {
-        localStorage.removeItem('stok-demo-db');
-        keluar('Data demo dikembalikan');
+      if (confirm('Reset all demo data?')) {
+        localStorage.removeItem(DB_KEY);
+        signOut('Demo data reset');
       }
       return;
   }
 });
 
-function setDraft(id, v) {
-  S.draftCek.isi = S.draftCek.isi || {};
-  if (v === '') delete S.draftCek.isi[id];
-  else S.draftCek.isi[id] = v;
-  save();
-  const row = $(`[data-cek="${CSS.escape(id)}"]`)?.closest('.cek-row');
-  if (row) row.classList.toggle('filled', v !== '');
-  const n = Object.keys(S.draftCek.isi).length;
-  const btn = $('[data-act="simpanCek"]');
-  if (btn) {
-    btn.disabled = !n;
-    btn.textContent = n ? `Simpan ${n} barang` : 'Isi sisa barang dulu';
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if ($('#modal-root').innerHTML) closeModal();
+    else if (fabOpen) {
+      fabOpen = false;
+      render();
+    }
   }
-}
+  if (e.key === 'Enter' && e.target.matches && e.target.matches('tr[data-item]')) detail(e.target.dataset.item);
+});
 
 document.addEventListener('input', (e) => {
   const t = e.target;
-  if (t.dataset.cek) return setDraft(t.dataset.cek, t.value);
+  if (t.dataset.qty) return setDraft(t.dataset.qty, t.value);
   const k = t.dataset.input;
-  if (k === 'cari' || k === 'caricek') {
-    if (k === 'cari') cari = t.value;
-    else cariCek = t.value;
+  if (k === 'pick') {
+    const q = t.value.toLowerCase();
+    $$('.pick').forEach((b) => (b.hidden = !b.dataset.name.includes(q)));
+    return;
+  }
+  if (k === 'query' || k === 'checkQuery') {
+    if (k === 'query') query = t.value;
+    else checkQuery = t.value;
     const pos = t.selectionStart;
     render();
     const n = $(`[data-input="${k}"]`);
-    n.focus();
-    try {
-      n.setSelectionRange(pos, pos);
-    } catch (ex) {}
+    if (n) {
+      n.focus();
+      try {
+        n.setSelectionRange(pos, pos);
+      } catch (ex) {}
+    }
   }
-  if (k === 'tglcek') {
-    S.draftCek.tanggal = t.value || today();
+  if (k === 'checkDate') {
+    S.draft.date = t.value || today();
     save();
   }
 });
 
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') tutupModal();
-});
-
 window.addEventListener('online', () => flush());
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') muatUlang(true);
+  if (document.visibilityState === 'visible') reload(true);
 });
 setInterval(() => {
-  if (document.visibilityState === 'visible') (S.outbox.length ? flush() : muatUlang(true));
+  if (document.visibilityState === 'visible') S.outbox.length ? flush() : reload(true);
 }, 120000);
 
 /* ------------------------------------------------------------------ */
-/* Mulai                                                              */
+/* Start                                                              */
 /* ------------------------------------------------------------------ */
 
 load();
+shopOpen = !!S.shop; // reopen shopping mode if a trip is in progress
 render();
-if (S.session) muatUlang(true);
-else cekSetup();
+if (S.session) reload(true);
+else checkSetup();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js').catch(() => {});

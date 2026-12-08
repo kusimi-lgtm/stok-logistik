@@ -1,15 +1,19 @@
-# Stok Logistik Kantor
+# Office Stock (Stok Logistik Kantor)
 
 Aplikasi web (PWA) untuk mencatat stok logistik kantor: cek stok mingguan, catatan belanja, dan daftar belanja otomatis. Data disimpan di Google Sheets. Di HP, aplikasinya bisa dipasang seperti aplikasi biasa.
 
 ## Isi aplikasi
 
-- **Stok**: semua barang beserta statusnya (Beli, Menipis, Aman, Belum dicek), stok sekarang, perkiraan habis, dan saran beli.
-- **Cek Stok**: isi sisa semua barang dalam satu layar, lalu simpan sekali. Isian yang belum disimpan tetap tersimpan walaupun aplikasi ditutup.
-- **Belanja**: daftar belanja beserta perkiraan biaya, tombol untuk menyalin atau membagikan daftar ke WhatsApp, dan formulir catat belanja.
-- **Kelola**: tambah atau ubah barang, kelola akun petugas, riwayat cek (bisa dihapus kalau salah input), dan tombol keluar.
+Tampilan aplikasi berbahasa Inggris, dengan tema biru lembut dan pilihan Light / Dark / Auto.
 
-Semua akun punya hak yang sama.
+- **Overview**: ringkasan Buy now, Running low, In stock, dan perkiraan biaya belanja. Di laptop, tabel stok, daftar belanja, dan aktivitas terbaru tampil sekaligus. Di HP, barang dikelompokkan berdasarkan apa yang perlu dilakukan.
+- **Check stock**: isi sisa semua barang dalam satu layar, lalu simpan sekali. Setelah disimpan, ada tombol untuk langsung masuk ke mode belanja.
+- **Shopping**: daftar belanja, tombol bagikan ke WhatsApp, dan **mode belanja**: centang barang yang sudah dibeli, ubah jumlahnya, lalu catat semuanya sekaligus. Tombol **Stock** di mode belanja menampilkan kondisi stok tanpa keluar dari mode belanja.
+- **Items**: tambah atau ubah barang. Tombol **Reference list** berisi daftar acuan (`reference.js`) yang bisa dipilih, tapi tidak otomatis ditambahkan.
+- **Settings**: tema, akun tim, riwayat cek stok, sinkron, dan keluar.
+- Di HP ada tombol **+** mengapung untuk cek stok, catat belanja, tambah barang, dan mulai belanja.
+
+Semua akun punya hak yang sama. Daftar acuan bisa diubah di file `reference.js`.
 
 ## Cara menghitung
 
@@ -25,14 +29,14 @@ Kalau `sheetsUrl` di `config.js` masih kosong, aplikasi berjalan dalam mode demo
 
 ## Menyambungkan ke Google Sheets
 
-1. Buat 1 Google Spreadsheet baru, misalnya `Stok Logistik Data`.
+1. Buat 1 Google Spreadsheet baru, misalnya `Office Stock Data`.
 2. Buka **Extensions → Apps Script**. Hapus isi editor, tempel seluruh isi `google-apps-script/Code.gs`, lalu klik **Save**.
 3. Klik **Deploy → New deployment**, pilih tipe **Web app**. Isi *Execute as*: **Me** dan *Who has access*: **Anyone**, lalu klik **Deploy** dan berikan izin Google.
 4. Salin **Web App URL** (`https://script.google.com/macros/s/.../exec`), lalu tempel ke `config.js` di bagian `sheetsUrl`.
 5. Buka aplikasinya. Karena spreadsheet masih kosong, aplikasi akan meminta kamu membuat **akun pertama**.
 6. Tambahkan barang di **Kelola → + Barang**, lalu buatkan akun untuk petugas piket di **Kelola → + Akun**.
 
-Tab `Barang`, `Cek Stok`, `Pembelian`, dan `Pengguna` dibuat otomatis di spreadsheet. Isinya boleh dibaca kapan saja, tetapi ubah datanya lewat aplikasi supaya ID dan formatnya tetap rapi.
+Tab `Items`, `Stock Checks`, `Purchases`, dan `Users` dibuat otomatis di spreadsheet. Isinya boleh dibaca kapan saja, tetapi ubah datanya lewat aplikasi supaya ID dan formatnya tetap rapi.
 
 **Kalau `Code.gs` diperbarui:** buka Apps Script → **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. URL-nya tetap sama.
 
@@ -50,7 +54,7 @@ Cara memasang di HP:
 
 - Password tidak pernah dikirim atau disimpan. Yang disimpan hanya hash SHA-256 dari ID dan password, dan hash itu dicek di setiap permintaan ke server.
 - Siapa pun yang bisa membuka spreadsheet bisa melihat isi tab `Pengguna`, jadi spreadsheetnya jangan dibagikan ke orang lain.
-- Akun petugas yang sudah tidak bertugas bisa dinonaktifkan lewat **Kelola → nama akun**.
+- Akun petugas yang sudah tidak bertugas bisa dinonaktifkan lewat **Settings → Team accounts**.
 
 ## Kalau sedang offline
 

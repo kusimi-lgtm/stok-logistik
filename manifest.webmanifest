@@ -1,17 +1,17 @@
 {
-  "name": "Stok Logistik Kantor",
-  "short_name": "Stok Logistik",
-  "description": "Catat stok logistik kantor, cek mingguan, dan daftar belanja.",
-  "lang": "id",
+  "name": "Office Stock",
+  "short_name": "Office Stock",
+  "description": "Track office supplies, weekly stock checks and shopping.",
+  "lang": "en",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#f3f1ec",
-  "theme_color": "#2f6f5e",
+  "background_color": "#f4f7fc",
+  "theme_color": "#f4f7fc",
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icons/icon-192.png?v=2", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png?v=2", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png?v=2", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

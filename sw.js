@@ -1,7 +1,7 @@
-/* Stok Logistik — Service Worker
-   "Network first": ambil versi terbaru kalau online, pakai salinan tersimpan kalau offline. */
-const CACHE = 'stok-logistik-v1';
-const CORE = ['./', './index.html', './styles.css?v=1', './config.js?v=1', './app.js?v=1', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+/* Office Stock — service worker
+   Network first: use the latest version when online, the saved copy when offline. */
+const CACHE = 'office-stock-v2';
+const CORE = ['./', './index.html', './styles.css?v=2', './config.js?v=2', './reference.js?v=2', './app.js?v=2', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
@@ -18,7 +18,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
-  if (new URL(req.url).origin !== location.origin) return; // Apps Script dibiarkan langsung
+  if (new URL(req.url).origin !== location.origin) return; // Apps Script requests go straight to the network
   e.respondWith(
     fetch(req)
       .then((res) => {

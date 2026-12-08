@@ -1,22 +1,30 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Stok Logistik</title>
-  <meta name="theme-color" content="#2f6f5e">
+  <title>Office Stock</title>
+  <meta name="theme-color" content="#f4f7fc">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Stok Logistik">
+  <meta name="apple-mobile-web-app-title" content="Office Stock">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="./styles.css?v=1">
+  <link rel="stylesheet" href="./styles.css?v=2">
+  <script>
+    /* Set the theme before the first paint to avoid a flash */
+    try {
+      var t = (JSON.parse(localStorage.getItem('officestock-demo') || localStorage.getItem('officestock') || '{}').theme) || 'system';
+      document.documentElement.dataset.theme = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    } catch (e) {}
+  </script>
 </head>
 <body>
   <div id="app"></div>
   <div id="modal-root"></div>
   <div id="toast" class="toast" hidden></div>
-  <script src="./config.js?v=1"></script>
-  <script src="./app.js?v=1"></script>
+  <script src="./config.js?v=2"></script>
+  <script src="./reference.js?v=2"></script>
+  <script src="./app.js?v=2"></script>
 </body>
 </html>

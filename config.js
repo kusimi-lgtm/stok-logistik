@@ -1,7 +1,7 @@
-/* Pengaturan Stok Logistik Kantor
-   sheetsUrl: URL Web App Google Apps Script (…/exec).
-   Kosongkan ('') untuk mencoba aplikasi dalam mode demo: data hanya
-   tersimpan di browser ini dan tidak masuk ke spreadsheet. */
-window.STOK_CONFIG = {
+/* Office Stock settings
+   sheetsUrl: the Google Apps Script Web App URL (…/exec).
+   Leave it empty ('') to run the app in demo mode: data is kept in this
+   browser only and nothing is sent to the spreadsheet. */
+window.STOCK_CONFIG = {
   sheetsUrl: '',
 };
