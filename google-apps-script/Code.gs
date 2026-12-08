@@ -16,6 +16,10 @@
  * You can read them in the spreadsheet any time; edit data through the app so
  * IDs and date formats stay consistent.
  *
+ * Roles: "admin" manages items, accounts, the receipt template and can delete
+ * records. "member" checks stock, shops and records purchases. If nobody is
+ * marked admin, the first account in the Users tab is treated as admin.
+ *
  * Security: every request is checked against the user ID + password hash.
  * Plain passwords are never sent or stored.
  */
@@ -43,8 +47,8 @@ const TABS = {
   },
   users: {
     name: 'Users',
-    headers: ['ID', 'Name', 'Password Hash', 'Active', 'Created At'],
-    keys: ['id', 'name', 'hash', 'active', 'createdAt'],
+    headers: ['ID', 'Name', 'Password Hash', 'Active', 'Created At', 'Role'],
+    keys: ['id', 'name', 'hash', 'active', 'createdAt', 'role'],
   },
 };
 
@@ -64,6 +68,9 @@ function tab(key) {
     sh.setFrozenRows(1);
     // Keep IDs, dates and names as plain text so Sheets does not convert them
     sh.getRange('A:D').setNumberFormat('@');
+  } else if (sh.getLastColumn() < def.headers.length) {
+    // A newer version added columns: write their headers
+    sh.getRange(1, 1, 1, def.headers.length).setValues([def.headers]).setFontWeight('bold').setBackground('#e8eef9');
   }
   return sh;
 }
@@ -140,13 +147,20 @@ function num(v) {
 /* Auth                                                                     */
 /* ------------------------------------------------------------------------ */
 
+function withRoles(users) {
+  const anyAdmin = users.some((u) => u.role === 'admin');
+  return users.map((u, i) => Object.assign(u, { role: u.role === 'admin' || (!anyAdmin && i === 0) ? 'admin' : 'member' }));
+}
+
 function authenticate(auth) {
   if (!auth || !auth.id || !auth.hash) return null;
-  const u = readTable('users').find(
+  const u = withRoles(readTable('users')).find(
     (x) => x.id.toLowerCase() === String(auth.id).toLowerCase() && x.hash === auth.hash && x.active !== 'NO'
   );
-  return u ? { id: u.id, name: u.name } : null;
+  return u ? { id: u.id, name: u.name, role: u.role } : null;
 }
+
+const ADMIN_ONLY = ['saveItem', 'saveSetting', 'deleteCheck', 'deletePurchase'];
 
 /* ------------------------------------------------------------------------ */
 /* Actions                                                                  */
@@ -157,7 +171,7 @@ function loadAll() {
     items: readTable('items').map(clean),
     checks: readTable('checks').map(clean),
     purchases: readTable('purchases').map(clean),
-    users: readTable('users').map(clean),
+    users: withRoles(readTable('users')).map(clean),
     settings: readSettings(),
   };
 }
@@ -197,14 +211,15 @@ function handle(p) {
     const name = str(p.user && p.user.name, 60);
     const hash = str(p.user && p.user.hash, 100);
     if (!id || !name || hash.length < 32) return { ok: false, error: 'MISSING_DATA' };
-    appendRows('users', [{ id: id, name: name, hash: hash, active: 'YES', createdAt: now }]);
-    return { ok: true, user: { id: id, name: name }, data: loadAll() };
+    appendRows('users', [{ id: id, name: name, hash: hash, active: 'YES', createdAt: now, role: 'admin' }]);
+    return { ok: true, user: { id: id, name: name, role: 'admin' }, data: loadAll() };
   }
 
   const user = authenticate(p.auth);
   if (!user) return { ok: false, error: 'AUTH' };
 
   if (action === 'login' || action === 'load') return { ok: true, user: user, data: loadAll() };
+  if (ADMIN_ONLY.indexOf(action) >= 0 && user.role !== 'admin') return { ok: false, error: 'ADMIN_ONLY' };
 
   if (action === 'saveItem') {
     const it = p.item || {};
@@ -276,20 +291,31 @@ function handle(p) {
     const u = p.target || {};
     const id = str(u.id, 40).toLowerCase();
     if (!id) return { ok: false, error: 'MISSING_DATA' };
-    const found = readTable('users').find((r) => r.id.toLowerCase() === id);
+    // Write the implicit first admin down before roles change
+    const raw = readTable('users');
+    if (raw.length && !raw.some((r) => r.role === 'admin')) updateRow('users', raw[0]._row, Object.assign({}, raw[0], { role: 'admin' }));
+    const users = withRoles(readTable('users'));
+    const found = users.find((r) => r.id.toLowerCase() === id);
+    const self = id === user.id.toLowerCase();
+    const isAdmin = user.role === 'admin';
+    if (!isAdmin && !self) return { ok: false, error: 'ADMIN_ONLY' };
     if (found) {
-      const active = u.active === 'NO' ? 'NO' : 'YES';
-      if (active === 'NO' && id === user.id.toLowerCase()) return { ok: false, error: 'CANNOT_DEACTIVATE_SELF' };
+      const active = isAdmin ? (u.active === 'NO' ? 'NO' : 'YES') : found.active;
+      if (active === 'NO' && self) return { ok: false, error: 'CANNOT_DEACTIVATE_SELF' };
+      // Only admins change roles, and never their own (so there is always an admin)
+      const role = isAdmin && !self && (u.role === 'admin' || u.role === 'member') ? u.role : found.role;
       updateRow('users', found._row, {
         id: found.id,
         name: str(u.name, 60) || found.name,
         hash: u.hash ? str(u.hash, 100) : found.hash,
         active: active,
         createdAt: found.createdAt,
+        role: role,
       });
     } else {
+      if (!isAdmin) return { ok: false, error: 'ADMIN_ONLY' };
       if (!u.hash || !str(u.name, 60)) return { ok: false, error: 'MISSING_DATA' };
-      appendRows('users', [{ id: id, name: str(u.name, 60), hash: str(u.hash, 100), active: 'YES', createdAt: now }]);
+      appendRows('users', [{ id: id, name: str(u.name, 60), hash: str(u.hash, 100), active: 'YES', createdAt: now, role: u.role === 'admin' ? 'admin' : 'member' }]);
     }
     return { ok: true };
   }
@@ -320,5 +346,5 @@ function doPost(e) {
 }
 
 function doGet() {
-  return reply({ ok: true, app: 'Office Stock', version: 3 });
+  return reply({ ok: true, app: 'Office Stock', version: 4 });
 }

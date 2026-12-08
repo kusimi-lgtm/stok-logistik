@@ -14,7 +14,7 @@ Tampilan aplikasi berbahasa Inggris, dengan tema biru lembut dan pilihan Light /
 - **Settings**: tema, akun tim, riwayat cek stok, sinkron, dan keluar. Di HP dibuka lewat lingkaran inisial nama di pojok kanan atas.
 - Di HP ada tombol **+** bulat di tengah navigasi bawah untuk cek stok, catat belanja, tambah barang, dan mulai belanja.
 
-Semua akun punya hak yang sama. Daftar acuan bisa diubah di file `reference.js`.
+Ada dua peran: **Admin** (mengelola barang, akun, template struk, dan bisa menghapus catatan) dan **Member** (cek stok, belanja, mencatat pembelian, mengganti password sendiri). Akun pertama otomatis menjadi admin; admin bisa mengubah peran orang lain di **Settings → Team accounts**. Daftar acuan bisa diubah di file `reference.js`.
 
 ## Cara menghitung
 

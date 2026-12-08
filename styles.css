@@ -825,3 +825,6 @@ code { font-size: 13px; background: var(--surface-2); padding: 1px 6px; border-r
   .pp-plus, .pp-ring { display: block; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+.pill.role-admin { background: var(--primary-soft); color: var(--primary-strong); }
+.pill.role-member { background: var(--surface-2); color: var(--muted); }
+.log.user[disabled] { cursor: default; opacity: 1; }

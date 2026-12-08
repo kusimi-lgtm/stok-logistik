@@ -204,20 +204,23 @@ async function demoApi(p) {
   const db = demoDb();
   const now = new Date().toISOString();
   const put = () => localStorage.setItem(DB_KEY, JSON.stringify(db));
+  db.users.forEach((x, i) => (x.role = x.role || (i === 0 ? 'admin' : 'member')));
   const all = () => ({ items: db.items, checks: db.checks, purchases: db.purchases, users: db.users.map(({ hash, ...u }) => u), settings: db.settings || {} });
   if (p.action === 'status') return { ok: true, hasUsers: db.users.length > 0 };
   if (p.action === 'setup') {
     if (db.users.length) return { ok: false, error: 'ALREADY_SET_UP' };
     db.users.push({ id: p.user.id.toLowerCase(), name: p.user.name, hash: p.user.hash, active: 'YES', createdAt: now });
     put();
-    return { ok: true, user: { id: p.user.id.toLowerCase(), name: p.user.name }, data: all() };
+    db.users[0].role = 'admin';
+    return { ok: true, user: { id: p.user.id.toLowerCase(), name: p.user.name, role: 'admin' }, data: all() };
   }
   const u = db.users.find((x) => p.auth && x.id === String(p.auth.id).toLowerCase() && x.hash === p.auth.hash && x.active !== 'NO');
   if (!u) return { ok: false, error: 'AUTH' };
+  if (['saveItem', 'saveSetting', 'deleteCheck', 'deletePurchase'].includes(p.action) && u.role !== 'admin') return { ok: false, error: 'ADMIN_ONLY' };
   switch (p.action) {
     case 'login':
     case 'load':
-      return { ok: true, user: { id: u.id, name: u.name }, data: all() };
+      return { ok: true, user: { id: u.id, name: u.name, role: u.role }, data: all() };
     case 'saveItem': {
       const it = Object.assign({}, p.item, { updatedBy: u.name, updatedAt: now });
       const i = db.items.findIndex((b) => b.id === it.id);
@@ -244,12 +247,14 @@ async function demoApi(p) {
     case 'saveUser': {
       const t = p.target;
       const f = db.users.find((x) => x.id === t.id.toLowerCase());
+      if (u.role !== 'admin' && t.id.toLowerCase() !== u.id) return { ok: false, error: 'ADMIN_ONLY' };
       if (f) {
         if (t.active === 'NO' && f.id === u.id) return { ok: false, error: 'CANNOT_DEACTIVATE_SELF' };
+        if (u.role === 'admin' && f.id !== u.id && t.role) f.role = t.role;
         f.name = t.name || f.name;
         f.active = t.active === 'NO' ? 'NO' : 'YES';
         if (t.hash) f.hash = t.hash;
-      } else db.users.push({ id: t.id.toLowerCase(), name: t.name, hash: t.hash, active: 'YES', createdAt: now });
+      } else db.users.push({ id: t.id.toLowerCase(), name: t.name, hash: t.hash, active: 'YES', createdAt: now, role: t.role === 'admin' ? 'admin' : 'member' });
       break;
     }
     default:
@@ -286,7 +291,7 @@ async function flush() {
         syncing = false;
         return signOut('Session expired. Please sign in again.');
       }
-      if (!res.ok) toast('Could not save: ' + res.error);
+      if (!res.ok) toast(res.error === 'ADMIN_ONLY' ? 'Only an admin can do that' : 'Could not save: ' + res.error);
       const t = job.payload && job.payload.target;
       if (res.ok && job.action === 'saveUser' && t && t.hash && t.id === S.session.id) S.session.hash = t.hash;
       S.outbox.shift();
@@ -314,6 +319,7 @@ async function reload(quiet) {
     }
     S.data = Object.assign(EMPTY(), res.data);
     S.session.name = res.user.name;
+    S.session.role = res.user.role || 'admin'; // older backend without roles: everyone had full access
     S.lastSync = new Date().toISOString();
     syncError = '';
     save();
@@ -364,6 +370,8 @@ function calc(item) {
   return m;
 }
 
+const isAdmin = () => !!S.session && S.session.role === 'admin';
+const adm = (html) => (isAdmin() ? html : '');
 const activeItems = () => S.data.items.filter((i) => i.active !== 'NO');
 const itemById = (id) => S.data.items.find((i) => i.id === id);
 const lastCheckDate = () => S.data.checks.reduce((mx, c) => (c.date > mx ? c.date : mx), '');
@@ -424,10 +432,10 @@ function render() {
         <div class="tb-actions">
           <button class="btn ghost desk" data-act="startCheck">${icon('check')}Check stock</button>
           <button class="btn ghost desk" data-act="newPurchase">${icon('cart')}Record purchase</button>
-          <button class="btn primary desk" data-act="newItem">${icon('plus')}Add item</button>
+          ${adm(`<button class="btn primary desk" data-act="newItem">${icon('plus')}Add item</button>`)}
           <button class="icon-btn" data-act="refresh" title="Refresh">${icon('refresh')}</button>
           <button class="icon-btn mob" data-act="toggleTheme" title="Light / dark">${icon(isDark() ? 'sun' : 'moon')}</button>
-          <button class="avatar-btn" data-view="settings" title="${esc(S.session.name)} · Settings"><span class="avatar">${esc((S.session.name || '?')[0])}</span><span class="desk-name"><b>${esc(S.session.name)}</b><small>@${esc(S.session.id)}</small></span></button>
+          <button class="avatar-btn" data-view="settings" title="${esc(S.session.name)} · Settings"><span class="avatar">${esc((S.session.name || '?')[0])}</span><span class="desk-name"><b>${esc(S.session.name)}</b><small>${isAdmin() ? 'Admin' : 'Member'} · @${esc(S.session.id)}</small></span></button>
         </div>
       </header>
       <div id="syncbar"></div>
@@ -471,7 +479,7 @@ function fab() {
       <button data-act="startShop"><span class="fm-ic pink">${icon('list')}</span>Start shopping</button>
       <button data-act="startCheck"><span class="fm-ic blue">${icon('check')}</span>Check stock</button>
       <button data-act="newPurchase"><span class="fm-ic green">${icon('cart')}</span>Record purchase</button>
-      <button data-act="newItem"><span class="fm-ic amber">${icon('box')}</span>Add item</button>
+      ${isAdmin() ? `<button data-act="newItem"><span class="fm-ic amber">${icon('box')}</span>Add item</button>` : `<button data-view="items"><span class="fm-ic amber">${icon('box')}</span>View items</button>`}
     </div>` : ''}
     <button class="fab ${fabOpen ? 'open' : ''}" data-act="fab" aria-label="Quick actions">${icon('plus')}</button>`;
 }
@@ -589,7 +597,7 @@ function emptyStart() {
   return `<div class="empty big">
     <h2>No items yet</h2>
     <p>Add the supplies you want to track. Pick from the reference list or type your own.</p>
-    <div class="row-gap center"><button class="btn primary" data-act="openRef">${icon('list')}Pick from reference list</button><button class="btn" data-act="newItem">${icon('plus')}Add item</button></div>
+    ${isAdmin() ? `<div class="row-gap center"><button class="btn primary" data-act="openRef">${icon('list')}Pick from reference list</button><button class="btn" data-act="newItem">${icon('plus')}Add item</button></div>` : '<p class="muted">Ask an admin to add items.</p>'}
   </div>`;
 }
 
@@ -804,7 +812,7 @@ function pageShop() {
       <div class="log-list">${recent
         .map(
           (p) => `<div class="log"><div class="l-body"><div class="l-name">${esc(p.itemName)} <b class="plus">+${n1(p.qty)}</b></div><div class="l-meta">${fdate(p.date, true)} · ${esc(p.by || '')}${p.total ? ' · ' + rp(p.total) : ''}${p.store ? ' · ' + esc(p.store) : ''}</div></div>
-          <button class="icon-btn danger" data-delpurchase="${esc(p.id)}" title="Delete">${icon('trash')}</button></div>`
+          ${adm(`<button class="icon-btn danger" data-delpurchase="${esc(p.id)}" title="Delete">${icon('trash')}</button>`)}</div>`
         )
         .join('') || '<div class="empty">No purchases recorded yet.</div>'}</div>
     </section>
@@ -893,7 +901,7 @@ function receiptNo(t) {
 function receiptsPanel() {
   const trips = tripGroups().slice(0, 12);
   return `<section class="panel">
-    <div class="panel-head"><h2>Receipts</h2><button class="btn small" data-act="editTpl">${icon('edit')}Edit template</button></div>
+    <div class="panel-head"><h2>Receipts</h2>${adm(`<button class="btn small" data-act="editTpl">${icon('edit')}Edit template</button>`)}</div>
     <div class="log-list">${trips
       .map(
         (t) => `<button class="log rc-row" data-receipt="${esc(t.key)}"><span class="rc-ic">${icon('receipt')}</span><div class="l-body"><div class="l-name">${fdate(t.date, true)} · ${t.list.length} item${t.list.length > 1 ? 's' : ''}</div><div class="l-meta">${esc(t.by)}${t.store ? ' · ' + esc(t.store) : ''}</div></div><b class="rc-total">${rp(t.total)}</b></button>`
@@ -916,7 +924,7 @@ function openReceipt(key) {
       <button class="icon-btn" data-act="close" title="Close">${icon('close')}</button>
       <b>Receipt ${esc(no)}</b>
       <span class="rc-tools">
-        <button class="btn small" data-act="editTpl">${icon('edit')}<span>Edit</span></button>
+        ${adm(`<button class="btn small" data-act="editTpl">${icon('edit')}<span>Edit</span></button>`)}
         <button class="btn small" data-act="copyReceipt">${icon('list')}<span>Copy text</span></button>
         <button class="btn small primary" data-act="printReceipt">${icon('print')}<span>Print / PDF</span></button>
       </span>
@@ -1097,7 +1105,7 @@ function shopAdd() {
     <div class="pick-list">${opts
       .map((m) => `<button class="pick" data-pick="${esc(m.item.id)}" data-name="${esc(m.item.name.toLowerCase())}"><span class="dot ${m.status}"></span><span class="pk-name">${esc(m.item.name)}</span><small>${m.stock === null ? '' : n1(m.stock) + ' ' + unitOf(m.item) + ' left'}</small></button>`)
       .join('') || '<p class="muted">Every item is already on the list.</p>'}</div>
-    <button class="btn ghost block" data-act="newItem">${icon('plus')}New item not in the list</button>`
+    ${adm(`<button class="btn ghost block" data-act="newItem">${icon('plus')}New item not in the list</button>`)}`
   );
 }
 
@@ -1165,13 +1173,13 @@ function pageItems() {
   return `
     <div class="items-head">
       <label class="search">${icon('search')}<input type="search" placeholder="Search items" value="${esc(query)}" data-input="query"></label>
-      <div class="row-gap"><button class="btn" data-act="openRef">${icon('list')}Reference list</button><button class="btn primary" data-act="newItem">${icon('plus')}Add item</button></div>
+      ${adm(`<div class="row-gap"><button class="btn" data-act="openRef">${icon('list')}Reference list</button><button class="btn primary" data-act="newItem">${icon('plus')}Add item</button></div>`)}
     </div>
     <div class="chips">${cats.map((c) => `<button class="chip ${catFilter === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     <div class="item-grid">${list
       .map((i) => {
         const m = calc(i);
-        return `<button class="icard ${i.active === 'NO' ? 'off' : ''}" data-edit="${esc(i.id)}">
+        return `<button class="icard ${i.active === 'NO' ? 'off' : ''}" ${isAdmin() ? 'data-edit' : 'data-item'}="${esc(i.id)}">
           <div class="ic-top"><span class="ic-name">${esc(i.name)}</span>${i.active === 'NO' ? '<span class="pill unknown">Hidden</span>' : pill(m.status)}</div>
           <div class="ic-facts">
             <span><small>Min</small>${n1(i.minStock)}</span><span><small>Ideal</small>${n1(i.idealStock)}</span><span><small>Unit</small>${esc(i.unit || '–')}</span><span><small>Price</small>${i.price ? rp(i.price) : '–'}</span>
@@ -1311,7 +1319,7 @@ function detail(id) {
       <h3>History</h3>
       <ul class="timeline">${hist.map((h) => `<li class="${h.buy ? 'in' : ''}"><span>${h.txt}</span><small>${fdate(h.t, true)} · ${esc(h.by || '')}</small></li>`).join('') || '<li class="muted">No history yet.</li>'}</ul>
       <div class="two">
-        <button class="btn" data-edit="${esc(it.id)}">${icon('edit')}Edit</button>
+        ${isAdmin() ? `<button class="btn" data-edit="${esc(it.id)}">${icon('edit')}Edit</button>` : `<button class="btn" data-act="close">Close</button>`}
         <button class="btn primary" data-buy="${esc(it.id)}" data-qty="${m.toBuy || ''}">${icon('cart')}Record purchase</button>
       </div>
     </div>`
@@ -1372,13 +1380,13 @@ function pageSettings() {
         <div class="set-row"><span>Theme</span>${themeToggle()}</div>
       </section>
       <section class="panel">
-        <div class="panel-head"><h2>Team accounts</h2><button class="btn small" data-user="">${icon('plus')}Add</button></div>
+        <div class="panel-head"><h2>Team accounts</h2>${adm(`<button class="btn small" data-user="">${icon('plus')}Add</button>`)}</div>
         <div class="log-list">${users
           .map(
-            (u) => `<button class="log user ${u.active === 'NO' ? 'off' : ''}" data-user="${esc(u.id)}"><span class="avatar">${esc((u.name || '?')[0])}</span><div class="l-body"><div class="l-name">${esc(u.name)}${u.id === S.session.id ? ' <span class="muted">(you)</span>' : ''}</div><div class="l-meta">@${esc(u.id)}${u.active === 'NO' ? ' · deactivated' : ''}</div></div></button>`
+            (u) => `<button class="log user ${u.active === 'NO' ? 'off' : ''}" ${isAdmin() || u.id === S.session.id ? `data-user="${esc(u.id)}"` : 'disabled'}><span class="avatar">${esc((u.name || '?')[0])}</span><div class="l-body"><div class="l-name">${esc(u.name)}${u.id === S.session.id ? ' <span class="muted">(you)</span>' : ''}</div><div class="l-meta">@${esc(u.id)}${u.active === 'NO' ? ' · deactivated' : ''}</div></div><span class="pill ${u.role === 'admin' ? 'role-admin' : 'role-member'}">${u.role === 'admin' ? 'Admin' : 'Member'}</span></button>`
           )
           .join('')}</div>
-        <p class="hint pad">Everyone has the same access. Tap your own name to change your password.</p>
+        <p class="hint pad"><b>Admin</b>: manages items, accounts, the receipt template and can delete records. <b>Member</b>: checks stock, shops and records purchases. ${isAdmin() ? 'Tap a person to change their role.' : 'Tap your own name to change your password.'}</p>
       </section>
       <section class="panel">
         <div class="panel-head"><h2>Sync</h2></div>
@@ -1390,11 +1398,11 @@ function pageSettings() {
     </div>
     <section class="panel">
       <div class="panel-head"><h2>Stock check history</h2></div>
-      <p class="hint pad">Delete an entry if a number was typed wrong.</p>
+      <p class="hint pad">${isAdmin() ? 'Delete an entry if a number was typed wrong.' : 'If a number was typed wrong, ask an admin to delete it.'}</p>
       <div class="log-list">${checks
         .map(
           (c) => `<div class="log"><div class="l-body"><div class="l-name">${esc(c.itemName)} — <b>${n1(c.qty)}</b> left</div><div class="l-meta">${fdate(c.date, true)} · ${esc(c.by || '')}</div></div>
-          <button class="icon-btn danger" data-delcheck="${esc(c.id)}" title="Delete">${icon('trash')}</button></div>`
+          ${adm(`<button class="icon-btn danger" data-delcheck="${esc(c.id)}" title="Delete">${icon('trash')}</button>`)}</div>`
         )
         .join('') || '<div class="empty">No checks yet.</div>'}</div>
     </section>
@@ -1411,6 +1419,7 @@ function userForm(id) {
       <label class="field"><span>Name</span><input name="uname" value="${esc(u ? u.name : '')}" required maxlength="60"></label>
       <label class="field"><span>Login ID</span><input name="userid" value="${esc(u ? u.id : '')}" ${isNew ? '' : 'readonly'} required pattern="[a-zA-Z0-9._-]{3,40}" autocapitalize="off" autocomplete="off" title="At least 3 letters or numbers, no spaces"></label>
       <label class="field"><span>${isNew ? 'Password' : 'New password'}</span><input name="pw" type="password" minlength="6" ${isNew ? 'required' : 'placeholder="Leave empty to keep the current one"'} autocomplete="new-password"></label>
+      ${isAdmin() && !self ? `<label class="field"><span>Role</span><select name="role"><option value="member" ${!u || u.role !== 'admin' ? 'selected' : ''}>Member — check stock, shop, record purchases</option><option value="admin" ${u && u.role === 'admin' ? 'selected' : ''}>Admin — also manages items, accounts and template</option></select></label>` : ''}
       ${isNew || self ? '' : `<label class="check"><input type="checkbox" name="active" ${u.active !== 'NO' ? 'checked' : ''}> Account active (untick to block sign-in)</label>`}
       <p class="hint">${isNew ? 'Share the login ID and password with the person. They can change the password later.' : 'Passwords need at least 6 characters.'}</p>
       <button class="btn primary block big" type="submit">Save</button>
@@ -1422,12 +1431,15 @@ function userForm(id) {
     const tid = f.userid.value.trim().toLowerCase();
     if (isNew && (S.data.users || []).some((x) => x.id === tid)) return toast('That login ID is taken');
     const target = { id: tid, name: f.uname.value.trim(), active: !isNew && !self && !f.active.checked ? 'NO' : 'YES' };
+    if (f.role) target.role = f.role.value;
     if (f.pw.value) target.hash = await hashPassword(tid, f.pw.value);
     closeModal();
     if (self) S.session.name = target.name;
     send('saveUser', { target }, (d) => {
       const i = d.users.findIndex((x) => x.id === tid);
       const pub = { id: tid, name: target.name, active: target.active };
+      if (target.role) pub.role = target.role;
+      else if (i < 0) pub.role = 'member';
       if (i >= 0) Object.assign(d.users[i], pub);
       else d.users.push(pub);
     });
@@ -1515,7 +1527,7 @@ function renderLogin(app) {
 }
 
 function signIn(res, hash) {
-  S.session = { id: res.user.id, name: res.user.name, hash };
+  S.session = { id: res.user.id, name: res.user.name, role: res.user.role || 'admin', hash };
   S.data = Object.assign(EMPTY(), res.data);
   S.lastSync = new Date().toISOString();
   S.outbox = [];
