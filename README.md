@@ -34,7 +34,7 @@ Kalau `sheetsUrl` di `config.js` masih kosong, aplikasi berjalan dalam mode demo
 3. Klik **Deploy → New deployment**, pilih tipe **Web app**. Isi *Execute as*: **Me** dan *Who has access*: **Anyone**, lalu klik **Deploy** dan berikan izin Google.
 4. Salin **Web App URL** (`https://script.google.com/macros/s/.../exec`), lalu tempel ke `config.js` di bagian `sheetsUrl`.
 5. Buka aplikasinya. Karena spreadsheet masih kosong, aplikasi akan meminta kamu membuat **akun pertama**.
-6. Tambahkan barang di **Kelola → + Barang**, lalu buatkan akun untuk petugas piket di **Kelola → + Akun**.
+6. Tambahkan barang lewat **Items → Reference list** atau **Add item**, lalu buatkan akun untuk petugas piket di **Settings → Team accounts → Add**.
 
 Tab `Items`, `Stock Checks`, `Purchases`, dan `Users` dibuat otomatis di spreadsheet. Isinya boleh dibaca kapan saja, tetapi ubah datanya lewat aplikasi supaya ID dan formatnya tetap rapi.
 
