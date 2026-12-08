@@ -10,8 +10,8 @@ Tampilan aplikasi berbahasa Inggris, dengan tema biru lembut dan pilihan Light /
 - **Check stock**: isi sisa semua barang dalam satu layar, lalu simpan sekali. Setelah disimpan, ada tombol untuk langsung masuk ke mode belanja.
 - **Shopping**: daftar belanja, tombol bagikan ke WhatsApp, dan **mode belanja**: centang barang yang sudah dibeli, ubah jumlahnya, lalu catat semuanya sekaligus. Tombol **Stock** di mode belanja menampilkan kondisi stok tanpa keluar dari mode belanja.
 - **Items**: tambah atau ubah barang. Tombol **Reference list** berisi daftar acuan (`reference.js`) yang bisa dipilih, tapi tidak otomatis ditambahkan.
-- **Settings**: tema, akun tim, riwayat cek stok, sinkron, dan keluar.
-- Di HP ada tombol **+** mengapung untuk cek stok, catat belanja, tambah barang, dan mulai belanja.
+- **Settings**: tema, akun tim, riwayat cek stok, sinkron, dan keluar. Di HP dibuka lewat lingkaran inisial nama di pojok kanan atas.
+- Di HP ada tombol **+** bulat di tengah navigasi bawah untuk cek stok, catat belanja, tambah barang, dan mulai belanja.
 
 Semua akun punya hak yang sama. Daftar acuan bisa diubah di file `reference.js`.
 

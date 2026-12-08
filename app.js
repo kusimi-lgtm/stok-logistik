@@ -85,6 +85,13 @@ const ICONS = {
   tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  alert: '<path d="M12 3l9.5 16.5h-19L12 3z"/><path d="M12 10v4M12 17h.01"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  spray: '<path d="M9 10h6v10a1 1 0 01-1 1h-4a1 1 0 01-1-1V10z"/><path d="M10 10V7h4v3M12 7V4h3M18 5h2M18 8h2M18 2.5h2"/>',
+  cup: '<path d="M4 9h13v5a5 5 0 01-5 5H9a5 5 0 01-5-5V9z"/><path d="M17 10h1.5a2.5 2.5 0 010 5H17M8 3v3M12 3v3"/>',
+  med: '<rect x="3.5" y="6" width="17" height="14" rx="2.5"/><path d="M9 6V4h6v2M12 10v6M9 13h6"/>',
+  clip: '<path d="M8 12.5l6.5-6.5a3 3 0 014.2 4.2l-8 8a5 5 0 01-7-7L11 4"/>',
   out: '<path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3"/><path d="M10 16l-4-4 4-4M6 12h10"/>',
 };
 const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -390,47 +397,58 @@ function render() {
   const a = document.activeElement;
   if (view === 'check' && a && a.classList && a.classList.contains('qty-input') && $('#app .check-page')) return renderSyncBar();
   const pages = { home: pageHome, check: pageCheck, shop: pageShop, items: pageItems, settings: pageSettings };
+  const title = NAV.find((n) => n[0] === view)[1];
   app.innerHTML = `
-  <div class="shell">
-    <aside class="sidebar">
-      <div class="brand"><img src="./icons/icon-192.png" alt=""><div><b>Office Stock</b><small>${DEMO ? 'Demo mode' : 'Logistics tracker'}</small></div></div>
-      <nav class="side-nav">${NAV.map(([k, l, ic]) => `<button class="${view === k ? 'on' : ''}" data-view="${k}">${icon(ic)}<span>${l}</span>${k === 'home' ? badgeCount() : ''}</button>`).join('')}</nav>
-      <div class="side-foot">
-        <div class="me"><span class="avatar">${esc((S.session.name || '?')[0])}</span><div><b>${esc(S.session.name)}</b><small>@${esc(S.session.id)}</small></div></div>
-        ${themeToggle()}
+  <div class="frame">
+    <aside class="rail">
+      <button class="rail-logo" data-view="home" title="Office Stock"><img src="./icons/icon-192.png" alt="Office Stock"></button>
+      <nav class="rail-nav">${NAV.map(([k, l, ic]) => `<button class="${view === k ? 'on' : ''}" data-view="${k}" title="${l}" aria-label="${l}">${icon(ic)}${k === 'home' ? badgeCount() : ''}<span class="tip">${l}</span></button>`).join('')}</nav>
+      <div class="rail-foot">
+        <button data-act="toggleTheme" title="${isDark() ? 'Light mode' : 'Dark mode'}">${icon(isDark() ? 'sun' : 'moon')}<span class="tip">${isDark() ? 'Light mode' : 'Dark mode'}</span></button>
+        <button data-act="signOut" title="Sign out">${icon('out')}<span class="tip">Sign out</span></button>
       </div>
     </aside>
     <div class="main-col">
-      <header class="topbar">
-        <div class="tb-title">
-          <img class="tb-logo" src="./icons/icon-192.png" alt="">
-          <div><h1>${esc(NAV.find((n) => n[0] === view)[1])}</h1><small class="tb-sub">${topSub()}</small></div>
+      <header class="topbar ${view === 'home' ? 'tall' : ''}">
+        <div class="tb-left">
+          <small class="tb-kicker">Office Stock${DEMO ? ' · Demo' : ''}</small>
+          <h1>${esc(title)}</h1>
+          <small class="tb-sub">${topSub()}</small>
         </div>
         <div class="tb-actions">
           <button class="btn ghost desk" data-act="startCheck">${icon('check')}Check stock</button>
           <button class="btn ghost desk" data-act="newPurchase">${icon('cart')}Record purchase</button>
           <button class="btn primary desk" data-act="newItem">${icon('plus')}Add item</button>
-          <button class="icon-btn mob" data-act="toggleTheme" title="Light / dark">${icon(isDark() ? 'sun' : 'moon')}</button>
           <button class="icon-btn" data-act="refresh" title="Refresh">${icon('refresh')}</button>
+          <button class="icon-btn mob" data-act="toggleTheme" title="Light / dark">${icon(isDark() ? 'sun' : 'moon')}</button>
+          <button class="avatar-btn" data-view="settings" title="${esc(S.session.name)} · Settings"><span class="avatar">${esc((S.session.name || '?')[0])}</span><span class="desk-name"><b>${esc(S.session.name)}</b><small>@${esc(S.session.id)}</small></span></button>
         </div>
       </header>
       <div id="syncbar"></div>
       ${S.shop ? `<button class="resume" data-act="openShop">${icon('cart')}<span><b>Shopping in progress</b> · ${S.shop.list.filter((x) => x.done).length} of ${S.shop.list.length} in cart</span><em>Resume</em></button>` : ''}
       <main class="content view-${view}">${pages[view]()}</main>
     </div>
-    <nav class="bottom-nav">${NAV.map(([k, l, ic]) => `<button class="${view === k ? 'on' : ''}" data-view="${k}">${icon(ic)}<span>${SHORT[k]}</span></button>`).join('')}</nav>
-    ${view !== 'settings' && view !== 'check' ? fab() : ''}
+    <nav class="bottom-nav">
+      ${navBtn('home')}${navBtn('check')}
+      <span class="nav-gap"></span>
+      ${navBtn('shop')}${navBtn('items')}
+      ${fab()}
+    </nav>
   </div>`;
   renderSyncBar();
 }
 
+function navBtn(k) {
+  const n = NAV.find((x) => x[0] === k);
+  return `<button class="${view === k ? 'on' : ''}" data-view="${k}">${icon(n[2])}<span>${SHORT[k]}</span></button>`;
+}
 function badgeCount() {
   const n = allCalc().filter((m) => m.status === 'buy').length;
   return n ? `<em class="nav-badge">${n}</em>` : '';
 }
 function topSub() {
   const d = lastCheckDate();
-  return `${DEMO ? '<b>Demo</b> · ' : ''}Last check: ${d ? fdate(d) + ' (' + ago(d) + ')' : 'never'}`;
+  return `Last check: ${d ? fdate(d) + ' (' + ago(d) + ')' : 'never'}`;
 }
 function themeToggle() {
   return `<div class="seg" role="group" aria-label="Theme">${[
@@ -442,16 +460,14 @@ function themeToggle() {
     .join('')}</div>`;
 }
 function fab() {
-  return `<div class="fab-wrap ${fabOpen ? 'open' : ''}">
-    ${fabOpen ? `<div class="fab-backdrop" data-act="fab"></div>
+  return `${fabOpen ? `<div class="fab-backdrop" data-act="fab"></div>
     <div class="fab-menu">
-      <button data-act="startShop">${icon('list')}Start shopping</button>
-      <button data-act="newItem">${icon('box')}Add item</button>
-      <button data-act="newPurchase">${icon('cart')}Record purchase</button>
-      <button data-act="startCheck">${icon('check')}Check stock</button>
+      <button data-act="startShop"><span class="fm-ic pink">${icon('list')}</span>Start shopping</button>
+      <button data-act="startCheck"><span class="fm-ic blue">${icon('check')}</span>Check stock</button>
+      <button data-act="newPurchase"><span class="fm-ic green">${icon('cart')}</span>Record purchase</button>
+      <button data-act="newItem"><span class="fm-ic amber">${icon('box')}</span>Add item</button>
     </div>` : ''}
-    <button class="fab" data-act="fab" aria-label="Add">${icon('plus')}</button>
-  </div>`;
+    <button class="fab ${fabOpen ? 'open' : ''}" data-act="fab" aria-label="Quick actions">${icon('plus')}</button>`;
 }
 function renderSyncBar() {
   const el = $('#syncbar');
@@ -462,17 +478,6 @@ function renderSyncBar() {
 const pill = (st) => `<span class="pill ${STATUS[st].cls}">${STATUS[st].short}</span>`;
 
 /* ---------- Overview ---------- */
-
-function kpis(all) {
-  const c = (s) => all.filter((m) => m.status === s).length;
-  const cost = all.reduce((s, m) => s + m.cost, 0);
-  return `<section class="kpis">
-    <button class="kpi buy" data-jump="buy"><span class="kpi-n">${c('buy')}</span><span class="kpi-l">Buy now</span></button>
-    <button class="kpi low" data-jump="low"><span class="kpi-n">${c('low')}</span><span class="kpi-l">Running low</span></button>
-    <button class="kpi ok" data-jump="ok"><span class="kpi-n">${c('ok')}</span><span class="kpi-l">In stock</span></button>
-    <button class="kpi cost" data-view="shop"><span class="kpi-n">${rp(cost)}</span><span class="kpi-l">Est. shopping cost</span></button>
-  </section>`;
-}
 
 function filterBar(all) {
   const cats = ['All'].concat(CATEGORIES.filter((c) => all.some((m) => (m.item.category || 'Other') === c)));
@@ -486,24 +491,92 @@ function filtered(all) {
   return all.filter((m) => (catFilter === 'All' || (m.item.category || 'Other') === catFilter) && (!q || m.item.name.toLowerCase().includes(q)));
 }
 
+const CAT_ICON = { Cleaning: 'spray', Kitchen: 'cup', Health: 'med', Office: 'clip', Other: 'box' };
+
 function pageHome() {
   const all = allCalc();
   if (!all.length) return emptyStart();
   const list = filtered(all);
-  return `
-    ${kpis(all)}
-    <div class="home-grid">
-      <section class="panel stock-panel">
+  return `<div class="home-layout">
+    <div class="home-main">
+      ${mobileTiles(all)}
+      ${deskHero(all)}
+      ${categoryCards(all)}
+      <section class="panel stock-panel" id="stock">
         <div class="panel-head"><h2>Stock</h2><span class="muted">${list.length} item${list.length === 1 ? '' : 's'}</span></div>
         ${filterBar(all)}
         ${stockTable(list)}
         ${stockGroups(list)}
       </section>
-      <aside class="side-panels">
-        ${shopPanel(all)}
-        ${activityPanel()}
-      </aside>
-    </div>`;
+    </div>
+    <aside class="home-side desk-only">
+      ${shopPanel(all)}
+      ${activityPanel()}
+    </aside>
+  </div>`;
+}
+
+function counts(all) {
+  const c = (s) => all.filter((m) => m.status === s).length;
+  const need = all.filter((m) => m.toBuy > 0);
+  return { buy: c('buy'), low: c('low'), ok: c('ok'), unknown: c('unknown'), need: need.length, cost: need.reduce((s, m) => s + m.cost, 0) };
+}
+const shortRp = (v) => (v >= 1e6 ? 'Rp ' + (v / 1e6).toLocaleString('en-US', { maximumFractionDigits: 1 }) + 'M' : v >= 1e3 ? 'Rp ' + Math.round(v / 1e3) + 'k' : rp(v));
+
+/* Phone: tiles over the blue header */
+function mobileTiles(all) {
+  const c = counts(all);
+  const d = lastCheckDate();
+  return `<section class="tiles mob-only">
+    <button class="tile t-buy" data-jump="buy"><span class="tile-ic">${icon('alert')}</span><b>${c.buy}</b><small>Buy now</small></button>
+    <button class="tile t-low" data-jump="low"><span class="tile-ic">${icon('clock')}</span><b>${c.low}</b><small>Running low</small></button>
+    <button class="tile t-check" data-act="startCheck"><span class="tile-ic">${icon('check')}</span><b class="word">Check stock</b><small>${d ? ago(d) : 'not yet'}</small></button>
+    <button class="tile t-shop" data-act="startShop"><span class="tile-ic">${icon('cart')}</span><b class="word">${S.shop ? 'Resume' : 'Shopping'}</b><small>${c.need} items · ${shortRp(c.cost)}</small></button>
+  </section>`;
+}
+
+/* Desktop: big overview card + action cards */
+function deskHero(all) {
+  const c = counts(all);
+  const total = all.length || 1;
+  const seg = (k, n) => (n ? `<span class="seg-${k}" style="flex:${n}" title="${STATUS[k].label}: ${n}"></span>` : '');
+  const d = lastCheckDate();
+  return `<section class="hero-row desk-only">
+    <div class="hero">
+      <div class="hero-head"><h2>Stock overview</h2><span class="hero-chip">${all.length} items tracked</span></div>
+      <div class="hero-bar">${seg('buy', c.buy)}${seg('low', c.low)}${seg('unknown', c.unknown)}${seg('ok', c.ok)}</div>
+      <div class="hero-legend"><span><i class="dot buy"></i>Buy now ${Math.round((c.buy / total) * 100)}%</span><span><i class="dot low"></i>Running low ${Math.round((c.low / total) * 100)}%</span><span><i class="dot ok"></i>In stock ${Math.round((c.ok / total) * 100)}%</span>${c.unknown ? `<span><i class="dot unknown"></i>Not checked ${c.unknown}</span>` : ''}</div>
+      <div class="hero-stats">
+        <button data-jump="buy"><small>Buy now</small><b>${c.buy}</b><span>items</span></button>
+        <button class="raised" data-view="shop"><small>Est. shopping cost</small><b>${rp(c.cost)}</b><span>${c.need} items to buy</span></button>
+        <button data-jump="low"><small>Running low</small><b>${c.low}</b><span>items</span></button>
+      </div>
+    </div>
+    <div class="hero-actions">
+      <button class="act-card blue" data-act="startCheck"><span class="ac-ic">${icon('check')}</span><span class="ac-txt"><b>Check stock</b><small>Last check ${d ? ago(d) : 'never'}</small></span><span class="ac-go">${icon('arrow')}</span></button>
+      <button class="act-card pink" data-act="startShop"><span class="ac-ic">${icon('cart')}</span><span class="ac-txt"><b>${S.shop ? 'Resume shopping' : 'Start shopping'}</b><small>${c.need} items · ${rp(c.cost)}</small></span><span class="ac-go">${icon('arrow')}</span></button>
+    </div>
+  </section>`;
+}
+
+/* Desktop: one card per category */
+function categoryCards(all) {
+  const cats = CATEGORIES.filter((c) => all.some((m) => (m.item.category || 'Other') === c));
+  return `<section class="cat-cards desk-only">${cats
+    .map((cat) => {
+      const ms = all.filter((m) => (m.item.category || 'Other') === cat);
+      const ok = ms.filter((m) => m.status === 'ok').length;
+      const need = ms.filter((m) => m.toBuy > 0).length;
+      const pct = Math.round((ok / ms.length) * 100);
+      return `<button class="cat-card ${catFilter === cat ? 'on' : ''}" data-cat="${esc(cat)}">
+        <span class="cat-ic">${icon(CAT_ICON[cat] || 'box')}</span>
+        <b>${esc(cat)}</b><small>${ms.length} items</small>
+        <span class="cat-prog"><span>In stock</span><span>${pct}%</span></span>
+        <span class="bar-track"><span style="width:${pct}%"></span></span>
+        <span class="cat-foot"><span>${ok} / ${ms.length} OK</span>${need ? `<em class="tag pink">${need} to buy</em>` : '<em class="tag green">All good</em>'}</span>
+      </button>`;
+    })
+    .join('')}</section>`;
 }
 
 function emptyStart() {
@@ -1322,8 +1395,10 @@ document.addEventListener('click', (e) => {
     return render();
   }
   if (d.cat) {
-    catFilter = d.cat;
-    return render();
+    catFilter = t.classList.contains('cat-card') && catFilter === d.cat ? 'All' : d.cat;
+    render();
+    if (t.classList.contains('cat-card')) $('#stock') && $('#stock').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
   }
   if (d.jump) {
     if (view !== 'home') go('home');
@@ -1333,10 +1408,7 @@ document.addEventListener('click', (e) => {
     }
     const el = $('#g-' + d.jump);
     if (el && el.offsetParent) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    else if (window.innerWidth >= 1000) {
-      catFilter = 'All';
-      render();
-    }
+    else if ($('#stock')) $('#stock').scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
   if (d.item) return detail(d.item);
