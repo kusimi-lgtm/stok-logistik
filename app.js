@@ -92,6 +92,8 @@ const ICONS = {
   cup: '<path d="M4 9h13v5a5 5 0 01-5 5H9a5 5 0 01-5-5V9z"/><path d="M17 10h1.5a2.5 2.5 0 010 5H17M8 3v3M12 3v3"/>',
   med: '<rect x="3.5" y="6" width="17" height="14" rx="2.5"/><path d="M9 6V4h6v2M12 10v6M9 13h6"/>',
   clip: '<path d="M8 12.5l6.5-6.5a3 3 0 014.2 4.2l-8 8a5 5 0 01-7-7L11 4"/>',
+  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  print: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
   out: '<path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3"/><path d="M10 16l-4-4 4-4M6 12h10"/>',
 };
 const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -100,7 +102,7 @@ const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">$
 /* Local state                                                        */
 /* ------------------------------------------------------------------ */
 
-const EMPTY = () => ({ items: [], checks: [], purchases: [], users: [] });
+const EMPTY = () => ({ items: [], checks: [], purchases: [], users: [], settings: {} });
 const S = {
   session: null, // { id, name, hash }
   data: EMPTY(),
@@ -202,7 +204,7 @@ async function demoApi(p) {
   const db = demoDb();
   const now = new Date().toISOString();
   const put = () => localStorage.setItem(DB_KEY, JSON.stringify(db));
-  const all = () => ({ items: db.items, checks: db.checks, purchases: db.purchases, users: db.users.map(({ hash, ...u }) => u) });
+  const all = () => ({ items: db.items, checks: db.checks, purchases: db.purchases, users: db.users.map(({ hash, ...u }) => u), settings: db.settings || {} });
   if (p.action === 'status') return { ok: true, hasUsers: db.users.length > 0 };
   if (p.action === 'setup') {
     if (db.users.length) return { ok: false, error: 'ALREADY_SET_UP' };
@@ -228,6 +230,10 @@ async function demoApi(p) {
       break;
     case 'addPurchases':
       p.purchases.forEach((c) => db.purchases.some((x) => x.id === c.id) || db.purchases.push(Object.assign({}, c, { by: u.name })));
+      break;
+    case 'saveSetting':
+      db.settings = db.settings || {};
+      db.settings[p.key] = p.value;
       break;
     case 'deleteCheck':
       db.checks = db.checks.filter((x) => x.id !== p.id);
@@ -791,6 +797,8 @@ function pageShop() {
           <div class="row-gap"><button class="btn primary big grow" data-act="startShop">${icon('cart')}${S.shop ? 'Resume shopping' : 'Start shopping mode'}</button><button class="btn big" data-act="copyList">Share list</button></div>`
         : `<div class="empty">Nothing needs buying right now.</div><button class="btn block" data-act="startShop">${icon('cart')}Start an empty shopping list</button>`}
     </section>
+    <div class="stack">
+    ${receiptsPanel()}
     <section class="panel">
       <div class="panel-head"><h2>Recent purchases</h2><button class="btn small" data-act="newPurchase">${icon('plus')}Record</button></div>
       <div class="log-list">${recent
@@ -800,6 +808,7 @@ function pageShop() {
         )
         .join('') || '<div class="empty">No purchases recorded yet.</div>'}</div>
     </section>
+    </div>
   </div>`;
 }
 
@@ -826,6 +835,183 @@ async function copyList() {
   } catch (e) {
     modal('Shopping list', `<textarea class="copybox" readonly>${esc(t)}</textarea>`);
   }
+}
+
+
+/* ---------- Receipts ---------- */
+
+const TPL_DEFAULT = {
+  title: 'SHOPPING RECEIPT',
+  orgName: 'Atelier Creative House',
+  orgTagline: 'Office logistics',
+  orgAddress: '',
+  orgContact: '',
+  forLabel: 'PURCHASED FOR',
+  forText: 'Office supplies & household needs',
+  note: 'Please keep the store receipts together with this summary.',
+  signerName: '',
+  signerRole: 'Logistics',
+  showBank: false,
+  bankLabel: 'REIMBURSE TO',
+  bankName: '',
+  accountName: '',
+  accountNo: '',
+};
+function getTpl() {
+  let saved = {};
+  try {
+    saved = JSON.parse((S.data.settings || {}).receipt || '{}');
+  } catch (e) {}
+  return Object.assign({}, TPL_DEFAULT, saved);
+}
+
+/** Purchases grouped into shopping trips (one receipt each). */
+function tripGroups() {
+  const g = {};
+  S.data.purchases.forEach((p) => {
+    const k = p.trip || 'd' + p.date + (p.by || '');
+    (g[k] = g[k] || { key: k, date: p.date, list: [] }).list.push(p);
+  });
+  return Object.values(g)
+    .map((t) => {
+      t.list.sort((a, b) => a.itemName.localeCompare(b.itemName));
+      t.total = t.list.reduce((s, p) => s + (Number(p.total) || 0), 0);
+      t.missing = t.list.filter((p) => !has(p.total)).length;
+      t.by = [...new Set(t.list.map((p) => p.by).filter(Boolean))].join(', ');
+      t.store = [...new Set(t.list.map((p) => p.store).filter(Boolean))].join(', ');
+      t.at = t.list.reduce((m, p) => ((p.recordedAt || '') > m ? p.recordedAt : m), '');
+      return t;
+    })
+    .sort((a, b) => (b.date + b.at).localeCompare(a.date + a.at));
+}
+function receiptNo(t) {
+  const sameDay = tripGroups().filter((x) => x.date === t.date).reverse();
+  const n = sameDay.findIndex((x) => x.key === t.key) + 1;
+  return `LOG-${t.date.replace(/-/g, '')}-${String(n || 1).padStart(2, '0')}`;
+}
+
+function receiptsPanel() {
+  const trips = tripGroups().slice(0, 12);
+  return `<section class="panel">
+    <div class="panel-head"><h2>Receipts</h2><button class="btn small" data-act="editTpl">${icon('edit')}Edit template</button></div>
+    <div class="log-list">${trips
+      .map(
+        (t) => `<button class="log rc-row" data-receipt="${esc(t.key)}"><span class="rc-ic">${icon('receipt')}</span><div class="l-body"><div class="l-name">${fdate(t.date, true)} · ${t.list.length} item${t.list.length > 1 ? 's' : ''}</div><div class="l-meta">${esc(t.by)}${t.store ? ' · ' + esc(t.store) : ''}</div></div><b class="rc-total">${rp(t.total)}</b></button>`
+      )
+      .join('') || '<div class="empty">Receipts appear here after you record purchases.</div>'}</div>
+  </section>`;
+}
+
+let receiptKey = null;
+function openReceipt(key) {
+  const t = tripGroups().find((x) => x.key === key);
+  if (!t) return;
+  receiptKey = key;
+  const T = getTpl();
+  const no = receiptNo(t);
+  const signer = T.signerName || t.by || S.session.name;
+  const bank = T.showBank && (T.bankName || T.accountNo);
+  $('#modal-root').innerHTML = `<div class="rc-overlay">
+    <div class="rc-bar">
+      <button class="icon-btn" data-act="close" title="Close">${icon('close')}</button>
+      <b>Receipt ${esc(no)}</b>
+      <span class="rc-tools">
+        <button class="btn small" data-act="editTpl">${icon('edit')}<span>Edit</span></button>
+        <button class="btn small" data-act="copyReceipt">${icon('list')}<span>Copy text</span></button>
+        <button class="btn small primary" data-act="printReceipt">${icon('print')}<span>Print / PDF</span></button>
+      </span>
+    </div>
+    <div class="rc-scroll">
+    <article class="paper">
+      <section class="pp-left">
+        <div class="pp-brand"><img src="./icons/icon-192.png" alt=""><div><b>${esc(T.orgName)}</b><small>${esc(T.orgTagline)}</small></div></div>
+        ${T.orgAddress || T.orgContact ? `<div class="pp-org">${T.orgAddress ? `<p>${esc(T.orgAddress).replace(/\n/g, '<br>')}</p>` : ''}${T.orgContact ? `<p class="strong">${esc(T.orgContact).replace(/\n/g, '<br>')}</p>` : ''}</div>` : ''}
+        <table class="pp-table">
+          <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th></tr></thead>
+          <tbody>${t.list
+            .map((p) => {
+              const it = itemById(p.itemId);
+              return `<tr><td><b>${esc(p.itemName)}</b><small>${it && it.unit ? esc(it.unit) : ''}${p.store ? (it && it.unit ? ' · ' : '') + esc(p.store) : ''}</small></td><td class="num">${n1(p.qty)}</td><td class="num">${has(p.total) ? rp(p.total) : '–'}</td></tr>`;
+            })
+            .join('')}</tbody>
+        </table>
+        <div class="pp-totals">
+          <div><span>Items</span><b>${t.list.length}</b></div>
+          <div><span>Subtotal</span><b>${rp(t.total)}</b></div>
+          <div class="grand"><span>TOTAL SPENT</span><b>${rp(t.total)}</b></div>
+          ${t.missing ? `<p class="pp-warn">${t.missing} item${t.missing > 1 ? 's have' : ' has'} no price recorded.</p>` : ''}
+        </div>
+        ${T.note ? `<p class="pp-note">${esc(T.note)}</p>` : ''}
+      </section>
+      <section class="pp-right">
+        <span class="pp-ring"></span>
+        <h1>${esc(T.title)}</h1>
+        <dl class="pp-meta">
+          <dt>Receipt no</dt><dd>${esc(no)}</dd>
+          <dt>Date</dt><dd>${fdate(t.date, true)}</dd>
+          ${t.store ? `<dt>Store</dt><dd>${esc(t.store)}</dd>` : ''}
+        </dl>
+        <h3>BOUGHT BY</h3>
+        <p>${esc(t.by || S.session.name)}</p>
+        ${T.forLabel || T.forText ? `<h3>${esc(T.forLabel)}</h3><p>${esc(T.forText).replace(/\n/g, '<br>')}</p>` : ''}
+        ${bank ? `<h3>${esc(T.bankLabel)}</h3><dl class="pp-meta"><dt>Bank</dt><dd>${esc(T.bankName)}</dd>${T.accountName ? `<dt>Name</dt><dd>${esc(T.accountName)}</dd>` : ''}<dt>Account</dt><dd>${esc(T.accountNo)}</dd></dl>` : ''}
+        <span class="pp-plus"><i></i><i></i></span>
+        <div class="pp-sign"><b>${esc(signer)}</b><small>${esc(T.signerRole)}</small></div>
+      </section>
+    </article>
+    </div>
+  </div>`;
+  document.body.classList.add('modal-open');
+}
+
+function receiptText(key) {
+  const t = tripGroups().find((x) => x.key === key);
+  const T = getTpl();
+  let s = `*${T.title}* — ${receiptNo(t)}\n${T.orgName}\n${fdate(t.date, true)}${t.store ? ' · ' + t.store : ''}\nBought by: ${t.by}\n\n`;
+  s += t.list.map((p) => `- ${p.itemName} × ${n1(p.qty)}: ${has(p.total) ? rp(p.total) : '–'}`).join('\n');
+  s += `\n\n*Total spent: ${rp(t.total)}*`;
+  if (T.showBank && T.accountNo) s += `\n\n${T.bankLabel}: ${T.bankName} ${T.accountNo}${T.accountName ? ' a.n. ' + T.accountName : ''}`;
+  return s;
+}
+
+function editTemplate() {
+  const T = getTpl();
+  const back = receiptKey;
+  const f = (name, label, ph, area) =>
+    `<label class="field"><span>${label}</span>${area ? `<textarea name="${name}" rows="2" placeholder="${esc(ph || '')}">${esc(T[name])}</textarea>` : `<input name="${name}" value="${esc(T[name])}" placeholder="${esc(ph || '')}">`}</label>`;
+  modal(
+    'Receipt template',
+    `<form id="f-tpl" class="form">
+      <p class="hint">These words appear on every receipt. Saved to the spreadsheet, so everyone sees the same template.</p>
+      ${f('title', 'Title')}
+      <div class="two">${f('orgName', 'Organisation name')}${f('orgTagline', 'Tagline')}</div>
+      ${f('orgAddress', 'Address', 'Optional', true)}
+      ${f('orgContact', 'Contact (email, phone, website)', 'Optional', true)}
+      <div class="two">${f('forLabel', 'Section label')}${f('forText', 'Section text')}</div>
+      ${f('note', 'Footer note', 'Optional', true)}
+      <div class="two">${f('signerName', 'Signed by', 'Empty = the buyer')}${f('signerRole', 'Role')}</div>
+      <label class="check"><input type="checkbox" name="showBank" ${T.showBank ? 'checked' : ''}> Show a bank account on the receipt</label>
+      <div class="bank-fields" ${T.showBank ? '' : 'hidden'}>
+        ${f('bankLabel', 'Label')}
+        <div class="two">${f('bankName', 'Bank', 'e.g. BCA')}${f('accountNo', 'Account number')}</div>
+        ${f('accountName', 'Account holder name')}
+      </div>
+      <button class="btn primary block big" type="submit">Save template</button>
+      <button class="btn ghost block" type="button" data-act="resetTpl">Restore default words</button>
+    </form>`
+  );
+  const form = $('#f-tpl');
+  form.showBank.addEventListener('change', () => ($('.bank-fields').hidden = !form.showBank.checked));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const tpl = {};
+    Object.keys(TPL_DEFAULT).forEach((k) => (tpl[k] = k === 'showBank' ? form.showBank.checked : (form[k].value || '').trim()));
+    const value = JSON.stringify(tpl);
+    closeModal();
+    send('saveSetting', { key: 'receipt', value }, (d) => (d.settings = Object.assign({}, d.settings, { receipt: value })));
+    toast('Template saved');
+    if (back) openReceipt(back);
+  });
 }
 
 /* ---------- Shopping mode ---------- */
@@ -952,10 +1138,11 @@ function finishShop() {
     e.preventDefault();
     const f = e.target;
     const now = new Date().toISOString();
+    const trip = uid();
     const purchases = done.map((x) => {
       const it = itemById(x.itemId);
       const v = f['p_' + x.itemId].value;
-      return { id: uid(), date: f.date.value || today(), itemId: it.id, itemName: it.name, qty: Number(x.qty), total: v === '' ? null : Number(v), by: S.session.name, store: f.store.value.trim() || it.store || '', note: '', recordedAt: now };
+      return { id: uid(), date: f.date.value || today(), itemId: it.id, itemName: it.name, qty: Number(x.qty), total: v === '' ? null : Number(v), by: S.session.name, store: f.store.value.trim() || it.store || '', note: '', recordedAt: now, trip };
     });
     S.shop = null;
     shopOpen = false;
@@ -963,6 +1150,7 @@ function finishShop() {
     closeModal();
     send('addPurchases', { purchases }, (d) => d.purchases.push(...purchases));
     toast(`${purchases.length} purchase${purchases.length > 1 ? 's' : ''} recorded`);
+    openReceipt(trip);
   });
 }
 
@@ -1165,6 +1353,7 @@ function purchaseForm(itemId, qty) {
     const i = itemById(f.itemId.value);
     if (!i) return;
     const p = { id: uid(), date: f.date.value || today(), itemId: i.id, itemName: i.name, qty: Number(f.qty.value), total: f.total.value === '' ? null : Number(f.total.value), by: S.session.name, store: f.store.value.trim(), note: f.note.value.trim(), recordedAt: new Date().toISOString() };
+    p.trip = p.id;
     closeModal();
     send('addPurchases', { purchases: [p] }, (d) => d.purchases.push(p));
     toast('Purchase recorded');
@@ -1255,6 +1444,7 @@ function modal(title, body) {
   document.body.classList.add('modal-open');
 }
 function closeModal() {
+  receiptKey = null;
   $('#modal-root').innerHTML = '';
   document.body.classList.remove('modal-open');
 }
@@ -1411,6 +1601,7 @@ document.addEventListener('click', (e) => {
     else if ($('#stock')) $('#stock').scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
+  if (d.receipt) return openReceipt(d.receipt);
   if (d.item) return detail(d.item);
   if (d.edit) return itemForm(d.edit);
   if (d.buy !== undefined) return purchaseForm(d.buy, Number(d.qty) || '');
@@ -1446,6 +1637,23 @@ document.addEventListener('click', (e) => {
   switch (d.act) {
     case 'close':
       return closeModal();
+    case 'editTpl':
+      return editTemplate();
+    case 'resetTpl':
+      if (confirm('Restore the default receipt words? Bank details will be removed.')) {
+        const back = receiptKey;
+        closeModal();
+        send('saveSetting', { key: 'receipt', value: '{}' }, (d) => (d.settings = Object.assign({}, d.settings, { receipt: '{}' })));
+        if (back) openReceipt(back);
+      }
+      return;
+    case 'printReceipt':
+      return window.print();
+    case 'copyReceipt': {
+      const txt = receiptText(receiptKey);
+      if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => toast('Receipt copied'), () => toast('Could not copy'));
+      return;
+    }
     case 'fab':
       fabOpen = !fabOpen;
       return render();

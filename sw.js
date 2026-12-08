@@ -1,7 +1,7 @@
 /* Office Stock — service worker
    Network first: use the latest version when online, the saved copy when offline. */
-const CACHE = 'office-stock-v4';
-const CORE = ['./', './index.html', './styles.css?v=4', './config.js?v=4', './reference.js?v=4', './app.js?v=4', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+const CACHE = 'office-stock-v5';
+const CORE = ['./', './index.html', './styles.css?v=5', './config.js?v=5', './reference.js?v=5', './app.js?v=5', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));

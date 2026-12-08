@@ -12,7 +12,7 @@
  * After changing this file: Deploy → Manage deployments → ✏️ Edit →
  * Version: New version → Deploy (the URL stays the same).
  *
- * Tabs are created automatically: Items, Stock Checks, Purchases, Users.
+ * Tabs are created automatically: Items, Stock Checks, Purchases, Users, Settings.
  * You can read them in the spreadsheet any time; edit data through the app so
  * IDs and date formats stay consistent.
  *
@@ -33,8 +33,13 @@ const TABS = {
   },
   purchases: {
     name: 'Purchases',
-    headers: ['ID', 'Date', 'Item ID', 'Item Name', 'Qty', 'Total Price', 'Bought By', 'Store', 'Note', 'Recorded At'],
-    keys: ['id', 'date', 'itemId', 'itemName', 'qty', 'total', 'by', 'store', 'note', 'recordedAt'],
+    headers: ['ID', 'Date', 'Item ID', 'Item Name', 'Qty', 'Total Price', 'Bought By', 'Store', 'Note', 'Recorded At', 'Trip ID'],
+    keys: ['id', 'date', 'itemId', 'itemName', 'qty', 'total', 'by', 'store', 'note', 'recordedAt', 'trip'],
+  },
+  settings: {
+    name: 'Settings',
+    headers: ['Key', 'Value', 'Updated By', 'Updated At'],
+    keys: ['key', 'value', 'updatedBy', 'updatedAt'],
   },
   users: {
     name: 'Users',
@@ -153,7 +158,14 @@ function loadAll() {
     checks: readTable('checks').map(clean),
     purchases: readTable('purchases').map(clean),
     users: readTable('users').map(clean),
+    settings: readSettings(),
   };
+}
+
+function readSettings() {
+  const o = {};
+  readTable('settings').forEach((r) => (o[r.key] = r.value));
+  return o;
 }
 
 function cleanPurchase(b, user, now) {
@@ -168,6 +180,7 @@ function cleanPurchase(b, user, now) {
     store: str(b.store, 60),
     note: str(b.note, 300),
     recordedAt: str(b.recordedAt, 30) || now,
+    trip: str(b.trip, 40),
   };
 }
 
@@ -246,6 +259,16 @@ function handle(p) {
     return { ok: true, added: rows.length };
   }
 
+  if (action === 'saveSetting') {
+    const key = str(p.key, 40);
+    if (!key) return { ok: false, error: 'MISSING_DATA' };
+    const obj = { key: key, value: str(p.value, 20000), updatedBy: user.name, updatedAt: now };
+    const found = readTable('settings').find((r) => r.key === key);
+    if (found) updateRow('settings', found._row, obj);
+    else appendRows('settings', [obj]);
+    return { ok: true };
+  }
+
   if (action === 'deleteCheck') return { ok: true, deleted: deleteById('checks', str(p.id, 40)) };
   if (action === 'deletePurchase') return { ok: true, deleted: deleteById('purchases', str(p.id, 40)) };
 
@@ -297,5 +320,5 @@ function doPost(e) {
 }
 
 function doGet() {
-  return reply({ ok: true, app: 'Office Stock', version: 2 });
+  return reply({ ok: true, app: 'Office Stock', version: 3 });
 }

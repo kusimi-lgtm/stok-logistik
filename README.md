@@ -9,6 +9,7 @@ Tampilan aplikasi berbahasa Inggris, dengan tema biru lembut dan pilihan Light /
 - **Overview**: ringkasan Buy now, Running low, In stock, dan perkiraan biaya belanja. Di laptop, tabel stok, daftar belanja, dan aktivitas terbaru tampil sekaligus. Di HP, barang dikelompokkan berdasarkan apa yang perlu dilakukan.
 - **Check stock**: isi sisa semua barang dalam satu layar, lalu simpan sekali. Setelah disimpan, ada tombol untuk langsung masuk ke mode belanja.
 - **Shopping**: daftar belanja, tombol bagikan ke WhatsApp, dan **mode belanja**: centang barang yang sudah dibeli, ubah jumlahnya, lalu catat semuanya sekaligus. Tombol **Stock** di mode belanja menampilkan kondisi stok tanpa keluar dari mode belanja.
+- **Struk belanja (Receipts)**: setiap kali mode belanja selesai, struk otomatis muncul berisi daftar barang, jumlah, harga, dan total belanja hari itu. Struk bisa dicetak atau disimpan sebagai PDF (tombol **Print / PDF**) atau disalin sebagai teks untuk WhatsApp. Semua struk tersimpan di halaman **Shopping → Receipts**. Kata-kata di struk (judul, nama organisasi, alamat, catatan, penanda tangan) bisa diubah lewat **Edit template**, termasuk opsi menampilkan rekening bank (defaultnya tidak tampil). Template disimpan di tab `Settings` spreadsheet, jadi sama untuk semua orang.
 - **Items**: tambah atau ubah barang. Tombol **Reference list** berisi daftar acuan (`reference.js`) yang bisa dipilih, tapi tidak otomatis ditambahkan.
 - **Settings**: tema, akun tim, riwayat cek stok, sinkron, dan keluar. Di HP dibuka lewat lingkaran inisial nama di pojok kanan atas.
 - Di HP ada tombol **+** bulat di tengah navigasi bawah untuk cek stok, catat belanja, tambah barang, dan mulai belanja.
@@ -36,7 +37,7 @@ Kalau `sheetsUrl` di `config.js` masih kosong, aplikasi berjalan dalam mode demo
 5. Buka aplikasinya. Karena spreadsheet masih kosong, aplikasi akan meminta kamu membuat **akun pertama**.
 6. Tambahkan barang lewat **Items → Reference list** atau **Add item**, lalu buatkan akun untuk petugas piket di **Settings → Team accounts → Add**.
 
-Tab `Items`, `Stock Checks`, `Purchases`, dan `Users` dibuat otomatis di spreadsheet. Isinya boleh dibaca kapan saja, tetapi ubah datanya lewat aplikasi supaya ID dan formatnya tetap rapi.
+Tab `Items`, `Stock Checks`, `Purchases`, `Users`, dan `Settings` dibuat otomatis di spreadsheet. Isinya boleh dibaca kapan saja, tetapi ubah datanya lewat aplikasi supaya ID dan formatnya tetap rapi.
 
 **Kalau `Code.gs` diperbarui:** buka Apps Script → **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. URL-nya tetap sama.
 
