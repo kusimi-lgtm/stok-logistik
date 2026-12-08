@@ -180,7 +180,7 @@ code { font-size: 13px; background: var(--surface-2); padding: 1px 6px; border-r
   body { background: var(--page); }
   .frame {
     display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 0;
-    max-width: 1500px; margin: 24px auto; min-height: calc(100vh - 48px);
+    max-width: none; margin: 20px; min-height: calc(100vh - 40px);
     background: var(--bg); border-radius: 30px; box-shadow: var(--shadow-lg);
     border: 6px solid color-mix(in srgb, var(--surface) 70%, transparent);
   }
@@ -188,7 +188,7 @@ code { font-size: 13px; background: var(--surface-2); padding: 1px 6px; border-r
     display: flex; flex-direction: column; align-items: center; gap: 10px;
     margin: 18px 0 18px 18px; padding: 16px 0; border-radius: 24px;
     background: linear-gradient(180deg, var(--deep) 0%, var(--deep-2) 100%);
-    position: sticky; top: 18px; height: calc(100vh - 84px); z-index: 5;
+    position: sticky; top: 18px; height: calc(100vh - 80px); z-index: 5;
   }
   .rail button {
     width: 48px; height: 48px; border-radius: 15px; border: 0; background: none; color: rgba(255, 255, 255, 0.65);
@@ -334,7 +334,7 @@ code { font-size: 13px; background: var(--surface-2); padding: 1px 6px; border-r
 
 .home-layout { display: block; }
 @media (min-width: 1000px) {
-  .home-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; align-items: start; }
+  .home-layout { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 22vw, 420px); gap: 24px; align-items: start; }
   .home-side { background: var(--side); border-radius: 24px; padding: 6px; position: sticky; top: 20px; }
   .home-side .panel { box-shadow: none; }
 }
