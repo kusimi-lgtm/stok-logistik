@@ -94,6 +94,8 @@ const ICONS = {
   clip: '<path d="M8 12.5l6.5-6.5a3 3 0 014.2 4.2l-8 8a5 5 0 01-7-7L11 4"/>',
   receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   print: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
+  building: '<path d="M4 21V5a1 1 0 011-1h9a1 1 0 011 1v16"/><path d="M15 10h4a1 1 0 011 1v10M3 21h18M8 8h3M8 12h3M8 16h3"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
   out: '<path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3"/><path d="M10 16l-4-4 4-4M6 12h10"/>',
 };
 const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -102,26 +104,41 @@ const icon = (name) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">$
 /* Local state                                                        */
 /* ------------------------------------------------------------------ */
 
-const EMPTY = () => ({ items: [], checks: [], purchases: [], users: [], settings: {} });
+const EMPTY = () => ({ items: [], checks: [], purchases: [], users: [], settings: {}, offices: null });
 const S = {
   session: null, // { id, name, hash }
   data: EMPTY(),
   outbox: [],
   lastSync: null,
   draft: null, // { date, values: { itemId: qty } }
-  shop: null, // { startedAt, list: [{ itemId, qty, done }] }
+  shop: null, // { startedAt, office, list: [{ itemId, qty, done }] }
   theme: 'system',
+  office: null, // office being viewed
+  drafts: {}, // stock-check drafts per office
 };
+// The stock-check draft of the office being viewed
+Object.defineProperty(S, 'draft', {
+  get() {
+    return (S.drafts || {})[curOffice().id] || null;
+  },
+  set(v) {
+    S.drafts = S.drafts || {};
+    if (v) S.drafts[curOffice().id] = v;
+    else delete S.drafts[curOffice().id];
+  },
+});
 function load() {
   try {
-    Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}'));
+    const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+    delete saved.draft;
+    Object.assign(S, saved);
   } catch (e) {}
   S.data = Object.assign(EMPTY(), S.data || {});
 }
 function save() {
   try {
-    const { session, data, outbox, lastSync, draft, shop, theme } = S;
-    localStorage.setItem(KEY, JSON.stringify({ session, data, outbox, lastSync, draft, shop, theme }));
+    const { session, data, outbox, lastSync, drafts, shop, theme, office } = S;
+    localStorage.setItem(KEY, JSON.stringify({ session, data, outbox, lastSync, drafts, shop, theme, office }));
   } catch (e) {}
 }
 
@@ -191,7 +208,7 @@ function demoSeed() {
   const db = { items: [], checks: [], purchases: [], users: [] };
   rows.forEach((r, i) => {
     const id = 'i' + (i + 1);
-    db.items.push({ id, name: r[0], category: r[1], unit: r[2], minStock: r[3], idealStock: r[4], price: r[5], location: r[6], store: r[7], active: 'YES', updatedBy: 'Demo', updatedAt: '' });
+    db.items.push({ office: 'ach', id, name: r[0], category: r[1], unit: r[2], minStock: r[3], idealStock: r[4], price: r[5], location: r[6], store: r[7], active: 'YES', updatedBy: 'Demo', updatedAt: '' });
     if (r[8] !== null) db.checks.push({ id: 'a' + i, date: back(11), itemId: id, itemName: r[0], qty: r[8], by: 'Demo', recordedAt: back(11) + 'T10:00:00Z' });
     if (r[9] !== null) db.checks.push({ id: 'b' + i, date: back(4), itemId: id, itemName: r[0], qty: r[9], by: 'Demo', recordedAt: back(4) + 'T10:00:00Z' });
   });
@@ -205,7 +222,18 @@ async function demoApi(p) {
   const now = new Date().toISOString();
   const put = () => localStorage.setItem(DB_KEY, JSON.stringify(db));
   db.users.forEach((x, i) => (x.role = x.role || (i === 0 ? 'admin' : 'member')));
-  const all = () => ({ items: db.items, checks: db.checks, purchases: db.purchases, users: db.users.map(({ hash, ...u }) => u), settings: db.settings || {} });
+  const offs = (() => {
+    try {
+      const o = JSON.parse((db.settings || {}).offices || 'null');
+      if (Array.isArray(o) && o.length) return o;
+    } catch (e) {}
+    return DEFAULT_OFFICES;
+  })();
+  const userOffs = (x) => (x.role === 'admin' ? offs.map((o) => o.id) : (String(x.offices || '').split(',').filter((id) => offs.some((o) => o.id === id)).length ? String(x.offices).split(',') : [offs[0].id]));
+  const all = (me) => {
+    const ok = (r) => !me || userOffs(me).includes(r.office || offs[0].id);
+    return { items: db.items.filter(ok), checks: db.checks.filter(ok), purchases: db.purchases.filter(ok), users: db.users.map(({ hash, ...u }) => u), settings: db.settings || {}, offices: offs };
+  };
   if (p.action === 'status') return { ok: true, hasUsers: db.users.length > 0 };
   if (p.action === 'setup') {
     if (db.users.length) return { ok: false, error: 'ALREADY_SET_UP' };
@@ -216,11 +244,13 @@ async function demoApi(p) {
   }
   const u = db.users.find((x) => p.auth && x.id === String(p.auth.id).toLowerCase() && x.hash === p.auth.hash && x.active !== 'NO');
   if (!u) return { ok: false, error: 'AUTH' };
-  if (['saveItem', 'saveSetting', 'deleteCheck', 'deletePurchase'].includes(p.action) && u.role !== 'admin') return { ok: false, error: 'ADMIN_ONLY' };
+  if (p.action === 'saveSetting' && u.role !== 'admin') return { ok: false, error: 'ADMIN_ONLY' };
+  const can = (office) => userOffs(u).includes(office || offs[0].id);
+  if (p.action === 'saveItem' && !can(p.item.office)) return { ok: false, error: 'OTHER_OFFICE' };
   switch (p.action) {
     case 'login':
     case 'load':
-      return { ok: true, user: { id: u.id, name: u.name, role: u.role }, data: all() };
+      return { ok: true, user: { id: u.id, name: u.name, role: u.role, offices: userOffs(u) }, data: all(u) };
     case 'saveItem': {
       const it = Object.assign({}, p.item, { updatedBy: u.name, updatedAt: now });
       const i = db.items.findIndex((b) => b.id === it.id);
@@ -251,10 +281,11 @@ async function demoApi(p) {
       if (f) {
         if (t.active === 'NO' && f.id === u.id) return { ok: false, error: 'CANNOT_DEACTIVATE_SELF' };
         if (u.role === 'admin' && f.id !== u.id && t.role) f.role = t.role;
+        if (u.role === 'admin' && f.id !== u.id && t.offices !== undefined) f.offices = t.offices;
         f.name = t.name || f.name;
         f.active = t.active === 'NO' ? 'NO' : 'YES';
         if (t.hash) f.hash = t.hash;
-      } else db.users.push({ id: t.id.toLowerCase(), name: t.name, hash: t.hash, active: 'YES', createdAt: now, role: t.role === 'admin' ? 'admin' : 'member' });
+      } else db.users.push({ id: t.id.toLowerCase(), name: t.name, hash: t.hash, active: 'YES', createdAt: now, role: t.role === 'admin' ? 'admin' : 'member', offices: t.offices || '' });
       break;
     }
     default:
@@ -291,7 +322,7 @@ async function flush() {
         syncing = false;
         return signOut('Session expired. Please sign in again.');
       }
-      if (!res.ok) toast(res.error === 'ADMIN_ONLY' ? 'Only an admin can do that' : 'Could not save: ' + res.error);
+      if (!res.ok) toast(res.error === 'ADMIN_ONLY' ? 'Only an admin can do that' : res.error === 'OTHER_OFFICE' ? 'That belongs to another office' : 'Could not save: ' + res.error);
       const t = job.payload && job.payload.target;
       if (res.ok && job.action === 'saveUser' && t && t.hash && t.id === S.session.id) S.session.hash = t.hash;
       S.outbox.shift();
@@ -320,6 +351,7 @@ async function reload(quiet) {
     S.data = Object.assign(EMPTY(), res.data);
     S.session.name = res.user.name;
     S.session.role = res.user.role || 'admin'; // older backend without roles: everyone had full access
+    S.session.offices = res.user.offices || null;
     S.lastSync = new Date().toISOString();
     syncError = '';
     save();
@@ -371,10 +403,44 @@ function calc(item) {
 }
 
 const isAdmin = () => !!S.session && S.session.role === 'admin';
+const DEFAULT_OFFICES = [
+  { id: 'ach', name: 'Atelier Creative House' },
+  { id: 'ccs', name: 'Constella Creative Space' },
+];
+function offices() {
+  if (Array.isArray(S.data.offices) && S.data.offices.length) return S.data.offices;
+  try {
+    const o = JSON.parse((S.data.settings || {}).offices || 'null');
+    if (Array.isArray(o) && o.length) return o;
+  } catch (e) {}
+  return DEFAULT_OFFICES;
+}
+function myOffices() {
+  const all = offices();
+  if (isAdmin()) return all;
+  const mine = (S.session && S.session.offices) || [];
+  const r = all.filter((o) => mine.includes(o.id));
+  return r.length ? r : [all[0]];
+}
+function curOffice() {
+  const m = myOffices();
+  return m.find((o) => o.id === S.office) || m[0];
+}
+const officeName = (id) => (offices().find((o) => o.id === id) || { name: id || '–' }).name;
+const offOf = (x) => x.office || offices()[0].id;
+/** Items, checks and purchases of the office being viewed */
+function OD() {
+  const id = curOffice().id;
+  return {
+    items: S.data.items.filter((i) => offOf(i) === id),
+    checks: S.data.checks.filter((c) => offOf(c) === id),
+    purchases: S.data.purchases.filter((p) => offOf(p) === id),
+  };
+}
 const adm = (html) => (isAdmin() ? html : '');
-const activeItems = () => S.data.items.filter((i) => i.active !== 'NO');
+const activeItems = () => OD().items.filter((i) => i.active !== 'NO');
 const itemById = (id) => S.data.items.find((i) => i.id === id);
-const lastCheckDate = () => S.data.checks.reduce((mx, c) => (c.date > mx ? c.date : mx), '');
+const lastCheckDate = () => OD().checks.reduce((mx, c) => (c.date > mx ? c.date : mx), '');
 function allCalc() {
   return activeItems()
     .map(calc)
@@ -425,14 +491,14 @@ function render() {
     <div class="main-col">
       <header class="topbar ${view === 'home' ? 'tall' : ''}">
         <div class="tb-left">
-          <small class="tb-kicker">Office Stock${DEMO ? ' · Demo' : ''}</small>
+          <div class="tb-kicker">${officeChip()}${DEMO ? '<em class="demo-tag">Demo</em>' : ''}</div>
           <h1>${esc(title)}</h1>
           <small class="tb-sub">${topSub()}</small>
         </div>
         <div class="tb-actions">
           <button class="btn ghost desk" data-act="startCheck">${icon('check')}Check stock</button>
           <button class="btn ghost desk" data-act="newPurchase">${icon('cart')}Record purchase</button>
-          ${adm(`<button class="btn primary desk" data-act="newItem">${icon('plus')}Add item</button>`)}
+          <button class="btn primary desk" data-act="newItem">${icon('plus')}Add item</button>
           <button class="icon-btn" data-act="refresh" title="Refresh">${icon('refresh')}</button>
           <button class="icon-btn mob" data-act="toggleTheme" title="Light / dark">${icon(isDark() ? 'sun' : 'moon')}</button>
           <button class="avatar-btn" data-view="settings" title="${esc(S.session.name)} · Settings"><span class="avatar">${esc((S.session.name || '?')[0])}</span><span class="desk-name"><b>${esc(S.session.name)}</b><small>${isAdmin() ? 'Admin' : 'Member'} · @${esc(S.session.id)}</small></span></button>
@@ -450,6 +516,58 @@ function render() {
     </nav>
   </div>`;
   renderSyncBar();
+}
+
+function userOfficeIds(u) {
+  const ids = offices().map((o) => o.id);
+  const mine = String(u.offices || '').split(',').filter((x) => ids.includes(x));
+  return mine.length ? mine : [ids[0]];
+}
+function officeChip() {
+  const many = myOffices().length > 1;
+  return `<button class="office-chip ${many ? '' : 'single'}" ${many ? 'data-act="pickOffice"' : 'disabled'} title="${many ? 'Switch office' : ''}">${icon('building')}<span>${esc(curOffice().name)}</span>${many ? icon('down') : ''}</button>`;
+}
+function pickOffice() {
+  modal(
+    'Switch office',
+    `<div class="pick-list">${myOffices()
+      .map((o) => {
+        const n = S.data.items.filter((i) => offOf(i) === o.id && i.active !== 'NO').length;
+        return `<button class="pick office-opt ${o.id === curOffice().id ? 'on' : ''}" data-office="${esc(o.id)}"><span class="ic-box">${icon('building')}</span><span class="pk-name">${esc(o.name)}</span><small>${n} item${n === 1 ? '' : 's'}</small>${o.id === curOffice().id ? icon('tick') : ''}</button>`;
+      })
+      .join('')}</div>
+    ${isAdmin() ? `<button class="btn ghost block" data-act="manageOffices">${icon('edit')}Manage offices</button>` : ''}`
+  );
+}
+function manageOffices() {
+  const list = offices().map((o) => Object.assign({}, o));
+  modal(
+    'Offices',
+    `<form id="f-off" class="form">
+      <p class="hint">Rename offices or add a new one. Members only see the offices you give them in Settings → Team accounts.</p>
+      ${list.map((o, i) => `<label class="field"><span>Office ${i + 1} <small>id: ${esc(o.id)}</small></span><input name="o_${esc(o.id)}" value="${esc(o.name)}" required maxlength="60"></label>`).join('')}
+      <label class="field"><span>Add a new office</span><input name="newOffice" placeholder="Office name (optional)" maxlength="60"></label>
+      <button class="btn primary block big" type="submit">Save offices</button>
+    </form>`
+  );
+  $('#f-off').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target;
+    list.forEach((o) => (o.name = f['o_' + o.id].value.trim() || o.name));
+    const nn = f.newOffice.value.trim();
+    if (nn) {
+      let id = nn.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'office';
+      while (list.some((o) => o.id === id)) id += '-2';
+      list.push({ id, name: nn });
+    }
+    const value = JSON.stringify(list);
+    closeModal();
+    send('saveSetting', { key: 'offices', value }, (d) => {
+      d.settings = Object.assign({}, d.settings, { offices: value });
+      d.offices = list;
+    });
+    toast('Offices saved');
+  });
 }
 
 function navBtn(k) {
@@ -479,7 +597,7 @@ function fab() {
       <button data-act="startShop"><span class="fm-ic pink">${icon('list')}</span>Start shopping</button>
       <button data-act="startCheck"><span class="fm-ic blue">${icon('check')}</span>Check stock</button>
       <button data-act="newPurchase"><span class="fm-ic green">${icon('cart')}</span>Record purchase</button>
-      ${isAdmin() ? `<button data-act="newItem"><span class="fm-ic amber">${icon('box')}</span>Add item</button>` : `<button data-view="items"><span class="fm-ic amber">${icon('box')}</span>View items</button>`}
+      <button data-act="newItem"><span class="fm-ic amber">${icon('box')}</span>Add item</button>
     </div>` : ''}
     <button class="fab ${fabOpen ? 'open' : ''}" data-act="fab" aria-label="Quick actions">${icon('plus')}</button>`;
 }
@@ -557,7 +675,7 @@ function deskHero(all) {
   const d = lastCheckDate();
   return `<section class="hero-row desk-only">
     <div class="hero">
-      <div class="hero-head"><h2>Stock overview</h2><span class="hero-chip">${all.length} items tracked</span></div>
+      <div class="hero-head"><h2>Stock overview</h2><span class="hero-chip">${all.length} item${all.length === 1 ? "" : "s"} tracked</span></div>
       <div class="hero-bar">${seg('buy', c.buy)}${seg('low', c.low)}${seg('unknown', c.unknown)}${seg('ok', c.ok)}</div>
       <div class="hero-legend"><span><i class="dot buy"></i>Buy now ${Math.round((c.buy / total) * 100)}%</span><span><i class="dot low"></i>Running low ${Math.round((c.low / total) * 100)}%</span><span><i class="dot ok"></i>In stock ${Math.round((c.ok / total) * 100)}%</span>${c.unknown ? `<span><i class="dot unknown"></i>Not checked ${c.unknown}</span>` : ''}</div>
       <div class="hero-stats">
@@ -597,7 +715,7 @@ function emptyStart() {
   return `<div class="empty big">
     <h2>No items yet</h2>
     <p>Add the supplies you want to track. Pick from the reference list or type your own.</p>
-    ${isAdmin() ? `<div class="row-gap center"><button class="btn primary" data-act="openRef">${icon('list')}Pick from reference list</button><button class="btn" data-act="newItem">${icon('plus')}Add item</button></div>` : '<p class="muted">Ask an admin to add items.</p>'}
+    <div class="row-gap center"><button class="btn primary" data-act="openRef">${icon('list')}Pick from reference list</button><button class="btn" data-act="newItem">${icon('plus')}Add item</button></div>
   </div>`;
 }
 
@@ -679,9 +797,9 @@ function shopPanel(all) {
 }
 
 function activityPanel() {
-  const ev = S.data.checks
+  const ev = OD().checks
     .map((c) => ({ t: c.date, k: c.recordedAt, txt: `<b>${esc(c.itemName)}</b> checked — ${n1(c.qty)} left`, by: c.by, type: 'check' }))
-    .concat(S.data.purchases.map((p) => ({ t: p.date, k: p.recordedAt, txt: `<b>${esc(p.itemName)}</b> bought — +${n1(p.qty)}`, by: p.by, type: 'buy' })))
+    .concat(OD().purchases.map((p) => ({ t: p.date, k: p.recordedAt, txt: `<b>${esc(p.itemName)}</b> bought — +${n1(p.qty)}`, by: p.by, type: 'buy' })))
     .sort((a, b) => (b.t + (b.k || '')).localeCompare(a.t + (a.k || '')))
     .slice(0, 8);
   return `<section class="panel desk-only">
@@ -768,7 +886,7 @@ function saveCheck() {
   const now = new Date().toISOString();
   const checks = Object.keys(vals)
     .filter((k) => vals[k] !== '' && !isNaN(Number(vals[k])) && itemById(k))
-    .map((itemId) => ({ id: uid(), date, itemId, itemName: itemById(itemId).name, qty: Number(vals[itemId]), by: S.session.name, recordedAt: now }));
+    .map((itemId) => ({ id: uid(), date, itemId, itemName: itemById(itemId).name, qty: Number(vals[itemId]), by: S.session.name, recordedAt: now, office: offOf(itemById(itemId)) }));
   if (!checks.length) return;
   S.draft = null;
   view = 'home';
@@ -795,7 +913,7 @@ function pageShop() {
   const all = allCalc();
   const need = all.filter((m) => m.toBuy > 0);
   const total = need.reduce((s, m) => s + m.cost, 0);
-  const recent = S.data.purchases.slice().sort((a, b) => (b.date + (b.recordedAt || '')).localeCompare(a.date + (a.recordedAt || ''))).slice(0, 20);
+  const recent = OD().purchases.slice().sort((a, b) => (b.date + (b.recordedAt || '')).localeCompare(a.date + (a.recordedAt || ''))).slice(0, 20);
   return `<div class="two-col">
     <section class="panel">
       <div class="panel-head"><h2>Shopping list</h2><span class="muted">${need.length} item${need.length === 1 ? '' : 's'}</span></div>
@@ -812,7 +930,7 @@ function pageShop() {
       <div class="log-list">${recent
         .map(
           (p) => `<div class="log"><div class="l-body"><div class="l-name">${esc(p.itemName)} <b class="plus">+${n1(p.qty)}</b></div><div class="l-meta">${fdate(p.date, true)} · ${esc(p.by || '')}${p.total ? ' · ' + rp(p.total) : ''}${p.store ? ' · ' + esc(p.store) : ''}</div></div>
-          ${adm(`<button class="icon-btn danger" data-delpurchase="${esc(p.id)}" title="Delete">${icon('trash')}</button>`)}</div>`
+          <button class="icon-btn danger" data-delpurchase="${esc(p.id)}" title="Delete">${icon('trash')}</button></div>`
         )
         .join('') || '<div class="empty">No purchases recorded yet.</div>'}</div>
     </section>
@@ -850,7 +968,7 @@ async function copyList() {
 
 const TPL_DEFAULT = {
   title: 'SHOPPING RECEIPT',
-  orgName: 'Atelier Creative House',
+  orgName: '',
   orgTagline: 'Office logistics',
   orgAddress: '',
   orgContact: '',
@@ -865,18 +983,20 @@ const TPL_DEFAULT = {
   accountName: '',
   accountNo: '',
 };
+const tplKey = () => 'receipt:' + curOffice().id;
 function getTpl() {
   let saved = {};
+  const st = S.data.settings || {};
   try {
-    saved = JSON.parse((S.data.settings || {}).receipt || '{}');
+    saved = JSON.parse(st[tplKey()] || (curOffice().id === offices()[0].id ? st.receipt : '') || '{}');
   } catch (e) {}
-  return Object.assign({}, TPL_DEFAULT, saved);
+  return Object.assign({}, TPL_DEFAULT, { orgName: curOffice().name }, saved);
 }
 
 /** Purchases grouped into shopping trips (one receipt each). */
 function tripGroups() {
   const g = {};
-  S.data.purchases.forEach((p) => {
+  OD().purchases.forEach((p) => {
     const k = p.trip || 'd' + p.date + (p.by || '');
     (g[k] = g[k] || { key: k, date: p.date, list: [] }).list.push(p);
   });
@@ -990,7 +1110,7 @@ function editTemplate() {
   modal(
     'Receipt template',
     `<form id="f-tpl" class="form">
-      <p class="hint">These words appear on every receipt. Saved to the spreadsheet, so everyone sees the same template.</p>
+      <p class="hint">Template for <b>${esc(curOffice().name)}</b>. These words appear on every receipt of this office and are saved to the spreadsheet.</p>
       ${f('title', 'Title')}
       <div class="two">${f('orgName', 'Organisation name')}${f('orgTagline', 'Tagline')}</div>
       ${f('orgAddress', 'Address', 'Optional', true)}
@@ -1016,8 +1136,9 @@ function editTemplate() {
     Object.keys(TPL_DEFAULT).forEach((k) => (tpl[k] = k === 'showBank' ? form.showBank.checked : (form[k].value || '').trim()));
     const value = JSON.stringify(tpl);
     closeModal();
-    send('saveSetting', { key: 'receipt', value }, (d) => (d.settings = Object.assign({}, d.settings, { receipt: value })));
-    toast('Template saved');
+    const key = tplKey();
+    send('saveSetting', { key, value }, (d) => (d.settings = Object.assign({}, d.settings, { [key]: value })));
+    toast('Template saved for ' + curOffice().name);
     if (back) openReceipt(back);
   });
 }
@@ -1027,9 +1148,10 @@ function editTemplate() {
 function startShop() {
   closeModal();
   fabOpen = false;
+  if (S.shop && S.shop.office) S.office = S.shop.office;
   if (!S.shop) {
     const need = allCalc().filter((m) => m.toBuy > 0);
-    S.shop = { startedAt: new Date().toISOString(), list: need.map((m) => ({ itemId: m.item.id, qty: m.toBuy, done: false })) };
+    S.shop = { startedAt: new Date().toISOString(), office: curOffice().id, list: need.map((m) => ({ itemId: m.item.id, qty: m.toBuy, done: false })) };
     save();
   }
   shopOpen = true;
@@ -1105,7 +1227,7 @@ function shopAdd() {
     <div class="pick-list">${opts
       .map((m) => `<button class="pick" data-pick="${esc(m.item.id)}" data-name="${esc(m.item.name.toLowerCase())}"><span class="dot ${m.status}"></span><span class="pk-name">${esc(m.item.name)}</span><small>${m.stock === null ? '' : n1(m.stock) + ' ' + unitOf(m.item) + ' left'}</small></button>`)
       .join('') || '<p class="muted">Every item is already on the list.</p>'}</div>
-    ${adm(`<button class="btn ghost block" data-act="newItem">${icon('plus')}New item not in the list</button>`)}`
+    <button class="btn ghost block" data-act="newItem">${icon('plus')}New item not in the list</button>`
   );
 }
 
@@ -1150,7 +1272,7 @@ function finishShop() {
     const purchases = done.map((x) => {
       const it = itemById(x.itemId);
       const v = f['p_' + x.itemId].value;
-      return { id: uid(), date: f.date.value || today(), itemId: it.id, itemName: it.name, qty: Number(x.qty), total: v === '' ? null : Number(v), by: S.session.name, store: f.store.value.trim() || it.store || '', note: '', recordedAt: now, trip };
+      return { id: uid(), date: f.date.value || today(), itemId: it.id, itemName: it.name, qty: Number(x.qty), total: v === '' ? null : Number(v), by: S.session.name, store: f.store.value.trim() || it.store || '', note: '', recordedAt: now, trip, office: offOf(it) };
     });
     S.shop = null;
     shopOpen = false;
@@ -1165,7 +1287,7 @@ function finishShop() {
 /* ---------- Items ---------- */
 
 function pageItems() {
-  const items = S.data.items.slice().sort((a, b) => (a.active === 'NO') - (b.active === 'NO') || (CATEGORIES.indexOf(a.category) + 1 || 99) - (CATEGORIES.indexOf(b.category) + 1 || 99) || a.name.localeCompare(b.name));
+  const items = OD().items.slice().sort((a, b) => (a.active === 'NO') - (b.active === 'NO') || (CATEGORIES.indexOf(a.category) + 1 || 99) - (CATEGORIES.indexOf(b.category) + 1 || 99) || a.name.localeCompare(b.name));
   if (!items.length) return emptyStart();
   const q = query.trim().toLowerCase();
   const list = items.filter((i) => (catFilter === 'All' || (i.category || 'Other') === catFilter) && (!q || i.name.toLowerCase().includes(q)));
@@ -1173,13 +1295,13 @@ function pageItems() {
   return `
     <div class="items-head">
       <label class="search">${icon('search')}<input type="search" placeholder="Search items" value="${esc(query)}" data-input="query"></label>
-      ${adm(`<div class="row-gap"><button class="btn" data-act="openRef">${icon('list')}Reference list</button><button class="btn primary" data-act="newItem">${icon('plus')}Add item</button></div>`)}
+      <div class="row-gap"><button class="btn" data-act="openRef">${icon('list')}Reference list</button><button class="btn primary" data-act="newItem">${icon('plus')}Add item</button></div>
     </div>
     <div class="chips">${cats.map((c) => `<button class="chip ${catFilter === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     <div class="item-grid">${list
       .map((i) => {
         const m = calc(i);
-        return `<button class="icard ${i.active === 'NO' ? 'off' : ''}" ${isAdmin() ? 'data-edit' : 'data-item'}="${esc(i.id)}">
+        return `<button class="icard ${i.active === 'NO' ? 'off' : ''}" data-edit="${esc(i.id)}">
           <div class="ic-top"><span class="ic-name">${esc(i.name)}</span>${i.active === 'NO' ? '<span class="pill unknown">Hidden</span>' : pill(m.status)}</div>
           <div class="ic-facts">
             <span><small>Min</small>${n1(i.minStock)}</span><span><small>Ideal</small>${n1(i.idealStock)}</span><span><small>Unit</small>${esc(i.unit || '–')}</span><span><small>Price</small>${i.price ? rp(i.price) : '–'}</span>
@@ -1230,9 +1352,10 @@ function itemForm(id) {
   f.addEventListener('submit', (e) => {
     e.preventDefault();
     const name = f.name.value.trim();
-    if (S.data.items.some((x) => x.id !== it.id && x.name.toLowerCase() === name.toLowerCase())) return toast('An item with this name already exists');
+    if (OD().items.some((x) => x.id !== it.id && x.name.toLowerCase() === name.toLowerCase())) return toast('An item with this name already exists');
     const n = (v) => (v === '' ? null : Number(v));
     const item = {
+      office: it.office || curOffice().id,
       id: it.id || uid(),
       name,
       category: f.category.value,
@@ -1258,7 +1381,7 @@ function itemForm(id) {
 }
 
 function openRef() {
-  const have = new Set(S.data.items.map((i) => i.name.toLowerCase()));
+  const have = new Set(OD().items.map((i) => i.name.toLowerCase()));
   const groups = {};
   REF.forEach((r) => (groups[r.category] = groups[r.category] || []).push(r));
   modal(
@@ -1284,7 +1407,7 @@ function openRef() {
     if (!picked.length) return toast('Nothing selected');
     closeModal();
     const now = new Date().toISOString();
-    const items = picked.map((r) => ({ id: uid(), name: r.name, category: r.category, unit: r.unit, minStock: 1, idealStock: Math.max(2, r.monthly || 0), price: null, location: '', store: '', active: 'YES', updatedBy: S.session.name, updatedAt: now }));
+    const items = picked.map((r) => ({ office: curOffice().id, id: uid(), name: r.name, category: r.category, unit: r.unit, minStock: 1, idealStock: Math.max(2, r.monthly || 0), price: null, location: '', store: '', active: 'YES', updatedBy: S.session.name, updatedAt: now }));
     items.forEach((item) => S.outbox.push({ action: 'saveItem', payload: { item }, id: uid() }));
     S.data.items.push(...items);
     save();
@@ -1319,7 +1442,7 @@ function detail(id) {
       <h3>History</h3>
       <ul class="timeline">${hist.map((h) => `<li class="${h.buy ? 'in' : ''}"><span>${h.txt}</span><small>${fdate(h.t, true)} · ${esc(h.by || '')}</small></li>`).join('') || '<li class="muted">No history yet.</li>'}</ul>
       <div class="two">
-        ${isAdmin() ? `<button class="btn" data-edit="${esc(it.id)}">${icon('edit')}Edit</button>` : `<button class="btn" data-act="close">Close</button>`}
+        <button class="btn" data-edit="${esc(it.id)}">${icon('edit')}Edit</button>
         <button class="btn primary" data-buy="${esc(it.id)}" data-qty="${m.toBuy || ''}">${icon('cart')}Record purchase</button>
       </div>
     </div>`
@@ -1360,7 +1483,7 @@ function purchaseForm(itemId, qty) {
     e.preventDefault();
     const i = itemById(f.itemId.value);
     if (!i) return;
-    const p = { id: uid(), date: f.date.value || today(), itemId: i.id, itemName: i.name, qty: Number(f.qty.value), total: f.total.value === '' ? null : Number(f.total.value), by: S.session.name, store: f.store.value.trim(), note: f.note.value.trim(), recordedAt: new Date().toISOString() };
+    const p = { id: uid(), date: f.date.value || today(), itemId: i.id, itemName: i.name, qty: Number(f.qty.value), total: f.total.value === '' ? null : Number(f.total.value), by: S.session.name, store: f.store.value.trim(), note: f.note.value.trim(), recordedAt: new Date().toISOString(), office: offOf(i) };
     p.trip = p.id;
     closeModal();
     send('addPurchases', { purchases: [p] }, (d) => d.purchases.push(p));
@@ -1372,7 +1495,7 @@ function purchaseForm(itemId, qty) {
 
 function pageSettings() {
   const users = S.data.users || [];
-  const checks = S.data.checks.slice().sort((a, b) => (b.date + (b.recordedAt || '')).localeCompare(a.date + (a.recordedAt || ''))).slice(0, 25);
+  const checks = OD().checks.slice().sort((a, b) => (b.date + (b.recordedAt || '')).localeCompare(a.date + (a.recordedAt || ''))).slice(0, 25);
   return `<div class="two-col">
     <div class="stack">
       <section class="panel">
@@ -1383,10 +1506,10 @@ function pageSettings() {
         <div class="panel-head"><h2>Team accounts</h2>${adm(`<button class="btn small" data-user="">${icon('plus')}Add</button>`)}</div>
         <div class="log-list">${users
           .map(
-            (u) => `<button class="log user ${u.active === 'NO' ? 'off' : ''}" ${isAdmin() || u.id === S.session.id ? `data-user="${esc(u.id)}"` : 'disabled'}><span class="avatar">${esc((u.name || '?')[0])}</span><div class="l-body"><div class="l-name">${esc(u.name)}${u.id === S.session.id ? ' <span class="muted">(you)</span>' : ''}</div><div class="l-meta">@${esc(u.id)}${u.active === 'NO' ? ' · deactivated' : ''}</div></div><span class="pill ${u.role === 'admin' ? 'role-admin' : 'role-member'}">${u.role === 'admin' ? 'Admin' : 'Member'}</span></button>`
+            (u) => `<button class="log user ${u.active === 'NO' ? 'off' : ''}" ${isAdmin() || u.id === S.session.id ? `data-user="${esc(u.id)}"` : 'disabled'}><span class="avatar">${esc((u.name || '?')[0])}</span><div class="l-body"><div class="l-name">${esc(u.name)}${u.id === S.session.id ? ' <span class="muted">(you)</span>' : ''}</div><div class="l-meta">@${esc(u.id)} · ${u.role === 'admin' ? 'All offices' : esc(userOfficeIds(u).map(officeName).join(', '))}${u.active === 'NO' ? ' · deactivated' : ''}</div></div><span class="pill ${u.role === 'admin' ? 'role-admin' : 'role-member'}">${u.role === 'admin' ? 'Admin' : 'Member'}</span></button>`
           )
           .join('')}</div>
-        <p class="hint pad"><b>Admin</b>: manages items, accounts, the receipt template and can delete records. <b>Member</b>: checks stock, shops and records purchases. ${isAdmin() ? 'Tap a person to change their role.' : 'Tap your own name to change your password.'}</p>
+        <p class="hint pad"><b>Admin</b>: all offices, accounts, offices list and receipt template. <b>Member</b>: only their own office — stock checks, shopping, items and fixing wrong entries. ${isAdmin() ? 'Tap a person to change their role or office.' : 'Tap your own name to change your password.'}</p>
       </section>
       <section class="panel">
         <div class="panel-head"><h2>Sync</h2></div>
@@ -1398,11 +1521,11 @@ function pageSettings() {
     </div>
     <section class="panel">
       <div class="panel-head"><h2>Stock check history</h2></div>
-      <p class="hint pad">${isAdmin() ? 'Delete an entry if a number was typed wrong.' : 'If a number was typed wrong, ask an admin to delete it.'}</p>
+      <p class="hint pad">Delete an entry if a number was typed wrong.</p>
       <div class="log-list">${checks
         .map(
           (c) => `<div class="log"><div class="l-body"><div class="l-name">${esc(c.itemName)} — <b>${n1(c.qty)}</b> left</div><div class="l-meta">${fdate(c.date, true)} · ${esc(c.by || '')}</div></div>
-          ${adm(`<button class="icon-btn danger" data-delcheck="${esc(c.id)}" title="Delete">${icon('trash')}</button>`)}</div>`
+          <button class="icon-btn danger" data-delcheck="${esc(c.id)}" title="Delete">${icon('trash')}</button></div>`
         )
         .join('') || '<div class="empty">No checks yet.</div>'}</div>
     </section>
@@ -1417,9 +1540,12 @@ function userForm(id) {
     isNew ? 'Add account' : self ? 'My account' : 'Edit account',
     `<form id="f-user" class="form">
       <label class="field"><span>Name</span><input name="uname" value="${esc(u ? u.name : '')}" required maxlength="60"></label>
-      <label class="field"><span>Login ID</span><input name="userid" value="${esc(u ? u.id : '')}" ${isNew ? '' : 'readonly'} required pattern="[a-zA-Z0-9._-]{3,40}" autocapitalize="off" autocomplete="off" title="At least 3 letters or numbers, no spaces"></label>
+      <label class="field"><span>Login ID</span><input name="userid" value="${esc(u ? u.id : '')}" ${isNew ? '' : 'readonly'} required pattern="[a-zA-Z0-9._\\-]{3,40}" autocapitalize="off" autocomplete="off" title="At least 3 letters or numbers, no spaces"></label>
       <label class="field"><span>${isNew ? 'Password' : 'New password'}</span><input name="pw" type="password" minlength="6" ${isNew ? 'required' : 'placeholder="Leave empty to keep the current one"'} autocomplete="new-password"></label>
       ${isAdmin() && !self ? `<label class="field"><span>Role</span><select name="role"><option value="member" ${!u || u.role !== 'admin' ? 'selected' : ''}>Member — check stock, shop, record purchases</option><option value="admin" ${u && u.role === 'admin' ? 'selected' : ''}>Admin — also manages items, accounts and template</option></select></label>` : ''}
+      ${isAdmin() && !self ? `<div class="field office-pick"><span>Office access <small>(members only see these offices; admins see all)</small></span>${offices()
+        .map((o) => `<label class="check"><input type="checkbox" name="off" value="${esc(o.id)}" ${(u ? userOfficeIds(u) : [curOffice().id]).includes(o.id) ? 'checked' : ''}> ${esc(o.name)}</label>`)
+        .join('')}</div>` : ''}
       ${isNew || self ? '' : `<label class="check"><input type="checkbox" name="active" ${u.active !== 'NO' ? 'checked' : ''}> Account active (untick to block sign-in)</label>`}
       <p class="hint">${isNew ? 'Share the login ID and password with the person. They can change the password later.' : 'Passwords need at least 6 characters.'}</p>
       <button class="btn primary block big" type="submit">Save</button>
@@ -1432,6 +1558,10 @@ function userForm(id) {
     if (isNew && (S.data.users || []).some((x) => x.id === tid)) return toast('That login ID is taken');
     const target = { id: tid, name: f.uname.value.trim(), active: !isNew && !self && !f.active.checked ? 'NO' : 'YES' };
     if (f.role) target.role = f.role.value;
+    if (isAdmin() && !self) {
+      target.offices = $$('#f-user input[name=off]:checked').map((x) => x.value).join(',');
+      if (target.role !== 'admin' && !target.offices) return toast('Pick at least one office');
+    }
     if (f.pw.value) target.hash = await hashPassword(tid, f.pw.value);
     closeModal();
     if (self) S.session.name = target.name;
@@ -1439,6 +1569,7 @@ function userForm(id) {
       const i = d.users.findIndex((x) => x.id === tid);
       const pub = { id: tid, name: target.name, active: target.active };
       if (target.role) pub.role = target.role;
+      if (target.offices !== undefined) pub.offices = target.offices;
       else if (i < 0) pub.role = 'member';
       if (i >= 0) Object.assign(d.users[i], pub);
       else d.users.push(pub);
@@ -1475,7 +1606,7 @@ function renderLogin(app) {
         ? `<p class="hint">The spreadsheet is empty. Create the first account to begin.</p>
         <form id="f-setup" class="form">
           <label class="field"><span>Your name</span><input name="uname" required></label>
-          <label class="field"><span>Login ID</span><input name="userid" required pattern="[a-zA-Z0-9._-]{3,40}" autocapitalize="off" title="At least 3 letters or numbers, no spaces"></label>
+          <label class="field"><span>Login ID</span><input name="userid" required pattern="[a-zA-Z0-9._\\-]{3,40}" autocapitalize="off" title="At least 3 letters or numbers, no spaces"></label>
           <label class="field"><span>Password</span><input name="pw" type="password" minlength="6" required autocomplete="new-password"></label>
           <button class="btn primary block big" type="submit">Create account & sign in</button>
         </form>`
@@ -1527,7 +1658,7 @@ function renderLogin(app) {
 }
 
 function signIn(res, hash) {
-  S.session = { id: res.user.id, name: res.user.name, role: res.user.role || 'admin', hash };
+  S.session = { id: res.user.id, name: res.user.name, role: res.user.role || 'admin', offices: res.user.offices || null, hash };
   S.data = Object.assign(EMPTY(), res.data);
   S.lastSync = new Date().toISOString();
   S.outbox = [];
@@ -1614,6 +1745,16 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (d.receipt) return openReceipt(d.receipt);
+  if (d.office) {
+    S.office = d.office;
+    save();
+    closeModal();
+    query = '';
+    catFilter = 'All';
+    render();
+    toast('Now viewing ' + officeName(d.office));
+    return;
+  }
   if (d.item) return detail(d.item);
   if (d.edit) return itemForm(d.edit);
   if (d.buy !== undefined) return purchaseForm(d.buy, Number(d.qty) || '');
@@ -1651,11 +1792,16 @@ document.addEventListener('click', (e) => {
       return closeModal();
     case 'editTpl':
       return editTemplate();
+    case 'pickOffice':
+      return pickOffice();
+    case 'manageOffices':
+      return manageOffices();
     case 'resetTpl':
       if (confirm('Restore the default receipt words? Bank details will be removed.')) {
         const back = receiptKey;
         closeModal();
-        send('saveSetting', { key: 'receipt', value: '{}' }, (d) => (d.settings = Object.assign({}, d.settings, { receipt: '{}' })));
+        const key = tplKey();
+        send('saveSetting', { key, value: '{}' }, (d) => (d.settings = Object.assign({}, d.settings, { [key]: '{}' })));
         if (back) openReceipt(back);
       }
       return;
@@ -1708,6 +1854,7 @@ document.addEventListener('click', (e) => {
     case 'startShop':
       return startShop();
     case 'openShop':
+      if (S.shop && S.shop.office) S.office = S.shop.office;
       shopOpen = true;
       return render();
     case 'exitShop':

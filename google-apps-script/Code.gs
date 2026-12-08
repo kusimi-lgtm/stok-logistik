@@ -16,9 +16,14 @@
  * You can read them in the spreadsheet any time; edit data through the app so
  * IDs and date formats stay consistent.
  *
- * Roles: "admin" manages items, accounts, the receipt template and can delete
- * records. "member" checks stock, shops and records purchases. If nobody is
- * marked admin, the first account in the Users tab is treated as admin.
+ * Offices: items, checks and purchases belong to one office. The office list
+ * lives in the Settings tab (key "offices"); rows with no office belong to the
+ * first office.
+ *
+ * Roles: "admin" sees every office and manages accounts, offices and the
+ * receipt template. "member" works only in the offices an admin assigned
+ * (Users tab, "Offices" column): stock checks, shopping, items, and fixing
+ * wrong entries. If nobody is marked admin, the first account is the admin.
  *
  * Security: every request is checked against the user ID + password hash.
  * Plain passwords are never sent or stored.
@@ -27,18 +32,18 @@
 const TABS = {
   items: {
     name: 'Items',
-    headers: ['ID', 'Name', 'Category', 'Unit', 'Min Stock', 'Ideal Stock', 'Unit Price', 'Location', 'Store', 'Active', 'Updated By', 'Updated At'],
-    keys: ['id', 'name', 'category', 'unit', 'minStock', 'idealStock', 'price', 'location', 'store', 'active', 'updatedBy', 'updatedAt'],
+    headers: ['ID', 'Name', 'Category', 'Unit', 'Min Stock', 'Ideal Stock', 'Unit Price', 'Location', 'Store', 'Active', 'Updated By', 'Updated At', 'Office'],
+    keys: ['id', 'name', 'category', 'unit', 'minStock', 'idealStock', 'price', 'location', 'store', 'active', 'updatedBy', 'updatedAt', 'office'],
   },
   checks: {
     name: 'Stock Checks',
-    headers: ['ID', 'Date', 'Item ID', 'Item Name', 'Qty Left', 'Checked By', 'Recorded At'],
-    keys: ['id', 'date', 'itemId', 'itemName', 'qty', 'by', 'recordedAt'],
+    headers: ['ID', 'Date', 'Item ID', 'Item Name', 'Qty Left', 'Checked By', 'Recorded At', 'Office'],
+    keys: ['id', 'date', 'itemId', 'itemName', 'qty', 'by', 'recordedAt', 'office'],
   },
   purchases: {
     name: 'Purchases',
-    headers: ['ID', 'Date', 'Item ID', 'Item Name', 'Qty', 'Total Price', 'Bought By', 'Store', 'Note', 'Recorded At', 'Trip ID'],
-    keys: ['id', 'date', 'itemId', 'itemName', 'qty', 'total', 'by', 'store', 'note', 'recordedAt', 'trip'],
+    headers: ['ID', 'Date', 'Item ID', 'Item Name', 'Qty', 'Total Price', 'Bought By', 'Store', 'Note', 'Recorded At', 'Trip ID', 'Office'],
+    keys: ['id', 'date', 'itemId', 'itemName', 'qty', 'total', 'by', 'store', 'note', 'recordedAt', 'trip', 'office'],
   },
   settings: {
     name: 'Settings',
@@ -47,8 +52,8 @@ const TABS = {
   },
   users: {
     name: 'Users',
-    headers: ['ID', 'Name', 'Password Hash', 'Active', 'Created At', 'Role'],
-    keys: ['id', 'name', 'hash', 'active', 'createdAt', 'role'],
+    headers: ['ID', 'Name', 'Password Hash', 'Active', 'Created At', 'Role', 'Offices'],
+    keys: ['id', 'name', 'hash', 'active', 'createdAt', 'role', 'offices'],
   },
 };
 
@@ -133,6 +138,11 @@ function clean(o) {
   return c;
 }
 
+function cleanOffices(v, offices) {
+  const ids = offices.map((o) => o.id);
+  return String(v || '').split(',').map((x) => x.trim()).filter((x) => ids.indexOf(x) >= 0).join(',');
+}
+
 function str(v, max) {
   return String(v === undefined || v === null ? '' : v).trim().slice(0, max || 200);
 }
@@ -157,22 +167,52 @@ function authenticate(auth) {
   const u = withRoles(readTable('users')).find(
     (x) => x.id.toLowerCase() === String(auth.id).toLowerCase() && x.hash === auth.hash && x.active !== 'NO'
   );
-  return u ? { id: u.id, name: u.name, role: u.role } : null;
+  if (!u) return null;
+  const offices = getOffices();
+  return { id: u.id, name: u.name, role: u.role, offices: userOffices(u, offices) };
 }
 
-const ADMIN_ONLY = ['saveItem', 'saveSetting', 'deleteCheck', 'deletePurchase'];
+const ADMIN_ONLY = ['saveSetting'];
+
+const DEFAULT_OFFICES = [
+  { id: 'ach', name: 'Atelier Creative House' },
+  { id: 'ccs', name: 'Constella Creative Space' },
+];
+function getOffices() {
+  try {
+    const o = JSON.parse(readSettings().offices || 'null');
+    if (Array.isArray(o) && o.length) return o;
+  } catch (e) {}
+  return DEFAULT_OFFICES;
+}
+function officeOf(row, offices) {
+  return row.office || offices[0].id;
+}
+/** Offices a user may work in. Admins: all. Members: those assigned, else the first. */
+function userOffices(u, offices) {
+  const all = offices.map((o) => o.id);
+  if (u.role === 'admin') return all;
+  const mine = String(u.offices || '').split(',').map((x) => x.trim()).filter((x) => all.indexOf(x) >= 0);
+  return mine.length ? mine : [all[0]];
+}
 
 /* ------------------------------------------------------------------------ */
 /* Actions                                                                  */
 /* ------------------------------------------------------------------------ */
 
-function loadAll() {
+function loadAll(user) {
+  const offices = getOffices();
+  const allowed = user ? user.offices : offices.map((o) => o.id);
+  const mine = (r) => allowed.indexOf(officeOf(r, offices)) >= 0;
+  const fill = (r) => Object.assign(r, { office: officeOf(r, offices) });
+  const users = withRoles(readTable('users')).map(clean);
   return {
-    items: readTable('items').map(clean),
-    checks: readTable('checks').map(clean),
-    purchases: readTable('purchases').map(clean),
-    users: withRoles(readTable('users')).map(clean),
+    items: readTable('items').filter(mine).map(clean).map(fill),
+    checks: readTable('checks').filter(mine).map(clean).map(fill),
+    purchases: readTable('purchases').filter(mine).map(clean).map(fill),
+    users: user && user.role !== 'admin' ? users.filter((u) => u.role === 'admin' || userOffices(u, offices).some((o) => allowed.indexOf(o) >= 0)) : users,
     settings: readSettings(),
+    offices: offices,
   };
 }
 
@@ -212,21 +252,27 @@ function handle(p) {
     const hash = str(p.user && p.user.hash, 100);
     if (!id || !name || hash.length < 32) return { ok: false, error: 'MISSING_DATA' };
     appendRows('users', [{ id: id, name: name, hash: hash, active: 'YES', createdAt: now, role: 'admin' }]);
-    return { ok: true, user: { id: id, name: name, role: 'admin' }, data: loadAll() };
+    return { ok: true, user: { id: id, name: name, role: 'admin', offices: getOffices().map((o) => o.id) }, data: loadAll() };
   }
 
   const user = authenticate(p.auth);
   if (!user) return { ok: false, error: 'AUTH' };
 
-  if (action === 'login' || action === 'load') return { ok: true, user: user, data: loadAll() };
+  if (action === 'login' || action === 'load') return { ok: true, user: user, data: loadAll(user) };
   if (ADMIN_ONLY.indexOf(action) >= 0 && user.role !== 'admin') return { ok: false, error: 'ADMIN_ONLY' };
+  const offices = getOffices();
+  const can = (officeId) => user.offices.indexOf(officeId || offices[0].id) >= 0;
 
   if (action === 'saveItem') {
     const it = p.item || {};
     const id = str(it.id, 40);
     const name = str(it.name, 80);
     if (!id || !name) return { ok: false, error: 'MISSING_DATA' };
+    const found0 = readTable('items').find((r) => r.id === id);
+    const office = str(it.office, 40) || (found0 ? officeOf(found0, offices) : offices[0].id);
+    if (!can(office) || (found0 && !can(officeOf(found0, offices)))) return { ok: false, error: 'OTHER_OFFICE' };
     const obj = {
+      office: office,
       id: id,
       name: name,
       category: str(it.category, 40),
@@ -240,7 +286,7 @@ function handle(p) {
       updatedBy: user.name,
       updatedAt: now,
     };
-    const found = readTable('items').find((r) => r.id === id);
+    const found = found0;
     if (found) updateRow('items', found._row, obj);
     else appendRows('items', [obj]);
     return { ok: true };
@@ -250,8 +296,9 @@ function handle(p) {
     const existing = {};
     readTable('checks').forEach((r) => (existing[r.id] = true));
     const rows = (p.checks || [])
-      .filter((c) => c && c.id && !existing[c.id] && num(c.qty) !== null)
+      .filter((c) => c && c.id && !existing[c.id] && num(c.qty) !== null && can(str(c.office, 40)))
       .map((c) => ({
+        office: str(c.office, 40) || offices[0].id,
         id: str(c.id, 40),
         date: str(c.date, 10),
         itemId: str(c.itemId, 40),
@@ -268,8 +315,8 @@ function handle(p) {
     const existing = {};
     readTable('purchases').forEach((r) => (existing[r.id] = true));
     const rows = (p.purchases || [])
-      .filter((b) => b && b.id && !existing[b.id] && num(b.qty) !== null)
-      .map((b) => cleanPurchase(b, user, now));
+      .filter((b) => b && b.id && !existing[b.id] && num(b.qty) !== null && can(str(b.office, 40)))
+      .map((b) => Object.assign(cleanPurchase(b, user, now), { office: str(b.office, 40) || offices[0].id }));
     appendRows('purchases', rows);
     return { ok: true, added: rows.length };
   }
@@ -284,8 +331,12 @@ function handle(p) {
     return { ok: true };
   }
 
-  if (action === 'deleteCheck') return { ok: true, deleted: deleteById('checks', str(p.id, 40)) };
-  if (action === 'deletePurchase') return { ok: true, deleted: deleteById('purchases', str(p.id, 40)) };
+  if (action === 'deleteCheck' || action === 'deletePurchase') {
+    const key = action === 'deleteCheck' ? 'checks' : 'purchases';
+    const row = readTable(key).find((r) => r.id === str(p.id, 40));
+    if (row && !can(officeOf(row, offices))) return { ok: false, error: 'OTHER_OFFICE' };
+    return { ok: true, deleted: deleteById(key, str(p.id, 40)) };
+  }
 
   if (action === 'saveUser') {
     const u = p.target || {};
@@ -311,11 +362,12 @@ function handle(p) {
         active: active,
         createdAt: found.createdAt,
         role: role,
+        offices: isAdmin && !self && u.offices !== undefined ? cleanOffices(u.offices, offices) : found.offices,
       });
     } else {
       if (!isAdmin) return { ok: false, error: 'ADMIN_ONLY' };
       if (!u.hash || !str(u.name, 60)) return { ok: false, error: 'MISSING_DATA' };
-      appendRows('users', [{ id: id, name: str(u.name, 60), hash: str(u.hash, 100), active: 'YES', createdAt: now, role: u.role === 'admin' ? 'admin' : 'member' }]);
+      appendRows('users', [{ id: id, name: str(u.name, 60), hash: str(u.hash, 100), active: 'YES', createdAt: now, role: u.role === 'admin' ? 'admin' : 'member', offices: cleanOffices(u.offices, offices) }]);
     }
     return { ok: true };
   }
@@ -346,5 +398,5 @@ function doPost(e) {
 }
 
 function doGet() {
-  return reply({ ok: true, app: 'Office Stock', version: 4 });
+  return reply({ ok: true, app: 'Office Stock', version: 5 });
 }

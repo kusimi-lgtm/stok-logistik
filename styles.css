@@ -828,3 +828,28 @@ code { font-size: 13px; background: var(--surface-2); padding: 1px 6px; border-r
 .pill.role-admin { background: var(--primary-soft); color: var(--primary-strong); }
 .pill.role-member { background: var(--surface-2); color: var(--muted); }
 .log.user[disabled] { cursor: default; opacity: 1; }
+
+/* Office switcher */
+.tb-kicker { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.office-chip {
+  display: inline-flex; align-items: center; gap: 6px; border: 1px solid rgba(255, 255, 255, 0.3); background: rgba(255, 255, 255, 0.14);
+  color: #fff; border-radius: 99px; padding: 4px 10px 4px 8px; font-size: 12.5px; font-weight: 650; max-width: 230px;
+}
+.office-chip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.office-chip .ic { width: 16px; height: 16px; }
+.office-chip.single { cursor: default; }
+.demo-tag { font-style: normal; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: var(--sky); color: #fff; }
+@media (min-width: 1000px) {
+  .office-chip { background: var(--surface); border-color: var(--line-strong); color: var(--ink-2); }
+  .office-chip:not(.single):hover { border-color: var(--primary); color: var(--primary-strong); }
+}
+.office-opt.on { background: var(--primary-soft); }
+.office-opt .ic-box { width: 38px; height: 38px; border-radius: 12px; background: var(--primary-soft); color: var(--primary-strong); display: grid; place-items: center; flex: none; }
+.office-opt > .ic:last-child { color: var(--primary-strong); }
+.office-pick { gap: 8px; }
+.office-pick .check { font-weight: 600; color: var(--ink); }
+@media (max-width: 999px) {
+  .demo-tag { display: none; }
+  .tb-left { flex: 1; }
+  .office-chip { max-width: 100%; }
+}
